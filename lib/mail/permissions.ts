@@ -145,8 +145,8 @@ export async function saveRetentionPolicy(
   const current = await getRetentionPolicy()
   const updated: RetentionPolicy = {
     enabled: policy.enabled ?? current.enabled,
-    inboxRetentionDays: Math.max(1, Number(policy.inboxRetentionDays ?? current.inboxRetentionDays)),
-    trashRetentionDays: Math.max(1, Number(policy.trashRetentionDays ?? current.trashRetentionDays)),
+    inboxRetentionDays: Math.max(0, Number(policy.inboxRetentionDays ?? current.inboxRetentionDays)),
+    trashRetentionDays: Math.max(0, Number(policy.trashRetentionDays ?? current.trashRetentionDays)),
     lastRunAt: policy.lastRunAt ?? current.lastRunAt,
     lastDeletedCount: policy.lastDeletedCount ?? current.lastDeletedCount,
   }

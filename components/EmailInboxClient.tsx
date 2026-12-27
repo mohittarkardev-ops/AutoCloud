@@ -1057,11 +1057,11 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
               </label>
               <div>
                 <label className="block text-xs text-muted-foreground mb-1">
-                  Auto-delete Inbox emails older than (days)
+                  Auto-delete Inbox emails older than (days, 0 = all)
                 </label>
                 <input
                   type="number"
-                  min={1}
+                  min={0}
                   value={retention.inboxRetentionDays}
                   onChange={(e) =>
                     setRetention({ ...retention, inboxRetentionDays: Number(e.target.value) })
@@ -1071,11 +1071,11 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
               </div>
               <div>
                 <label className="block text-xs text-muted-foreground mb-1">
-                  Permanently purge Trash older than (days)
+                  Permanently purge Trash older than (days, 0 = purge all)
                 </label>
                 <input
                   type="number"
-                  min={1}
+                  min={0}
                   value={retention.trashRetentionDays}
                   onChange={(e) =>
                     setRetention({ ...retention, trashRetentionDays: Number(e.target.value) })

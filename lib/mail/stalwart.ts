@@ -518,14 +518,17 @@ export async function purgeOlderThan(
   const targetBox = findMailboxByRole(jmapMailboxes, role)
   if (!targetBox) return 0
 
-  const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()
+  const filter: Record<string, unknown> = { inMailbox: targetBox.id }
+  if (days > 0) {
+    filter.before = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()
+  }
   let deleted = 0
   while (true) {
     const { methodResponses } = await callJmap(mailbox, [
       [
         'Email/query',
         {
-          filter: { inMailbox: targetBox.id, before: cutoff },
+          filter,
           limit: JMAP_MAX_SET,
         },
         'q1',
