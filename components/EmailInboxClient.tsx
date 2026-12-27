@@ -82,7 +82,7 @@ function buildEmailSrcDoc(sanitizedHtml: string): string {
 </html>`
 }
 
-export default function EmailInboxClient() {
+export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean }) {
   const [configured, setConfigured] = useState<boolean>(true)
   const [mailboxes, setMailboxes] = useState<MailboxConfig[]>([])
   const [selectedMailboxId, setSelectedMailboxId] = useState<string>('all')
@@ -389,12 +389,14 @@ export default function EmailInboxClient() {
       <header className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <Link
-              href="/"
-              className="lg:hidden inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline mb-1"
-            >
-              <ArrowLeft size={14} /> Back to Dashboard
-            </Link>
+            {isAdmin && (
+              <Link
+                href="/"
+                className="lg:hidden inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline mb-1"
+              >
+                <ArrowLeft size={14} /> Back to Dashboard
+              </Link>
+            )}
             <h2 className="text-3xl font-medium tracking-tight text-foreground">
               Email Inbox
             </h2>
@@ -442,21 +444,25 @@ export default function EmailInboxClient() {
               />
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowAddMailbox(true)}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-card border border-border text-xs font-medium hover:bg-accent transition"
-            >
-              <Plus size={14} /> Add Mailbox
-            </button>
+            {isAdmin && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowAddMailbox(true)}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-card border border-border text-xs font-medium hover:bg-accent transition"
+                >
+                  <Plus size={14} /> Add Mailbox
+                </button>
 
-            <button
-              type="button"
-              onClick={openRetentionModal}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-card border border-border text-xs font-medium hover:bg-accent transition"
-            >
-              <Clock size={14} /> Retention
-            </button>
+                <button
+                  type="button"
+                  onClick={openRetentionModal}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-card border border-border text-xs font-medium hover:bg-accent transition"
+                >
+                  <Clock size={14} /> Retention
+                </button>
+              </>
+            )}
 
             <button
               type="button"

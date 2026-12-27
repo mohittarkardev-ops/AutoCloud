@@ -21,7 +21,7 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const authErr = await requireEmailSession()
+  const authErr = await requireEmailSession({ adminOnly: true })
   if (authErr) return authErr
 
   try {

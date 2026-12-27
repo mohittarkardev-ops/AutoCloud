@@ -9,10 +9,10 @@ const MAILBOXES_COLLECTION = 'mailboxes'
 const SETTINGS_COLLECTION = 'email_settings'
 
 /**
- * Verifies either the dashboard `admin_session` cookie OR an optional `x-api-key`
- * / `Authorization: Bearer <MAIL_API_KEY>` header for backend tools/scripts.
+ * Verifies either the dashboard `admin_session` cookie, `mail_session` cookie
+ * (unless `adminOnly: true`), OR an optional `x-api-key` / `Authorization: Bearer <MAIL_API_KEY>` header.
  */
-export async function requireEmailSession(): Promise<NextResponse | null> {
+export async function requireEmailSession(opts?: { adminOnly?: boolean }): Promise<NextResponse | null> {
   const apiKey = (process.env.MAIL_API_KEY || '').trim()
   if (apiKey) {
     const hdrs = await headers()
@@ -25,14 +25,17 @@ export async function requireEmailSession(): Promise<NextResponse | null> {
   }
 
   const cookieStore = await cookies()
-  const session = cookieStore.get('admin_session')?.value
-  if (session !== 'authenticated') {
-    return NextResponse.json(
-      { success: false, message: 'Unauthorized' },
-      { status: 401 }
-    )
+  const isAdmin = cookieStore.get('admin_session')?.value === 'authenticated'
+  const isEmployee = cookieStore.get('mail_session')?.value === 'authenticated'
+
+  if (isAdmin || (!opts?.adminOnly && isEmployee)) {
+    return null
   }
-  return null
+
+  return NextResponse.json(
+    { success: false, message: 'Unauthorized' },
+    { status: 401 }
+  )
 }
 
 export async function listMailboxes(): Promise<MailboxConfig[]> {

@@ -1,5 +1,7 @@
 import Link from 'next/link'
 import { ArrowLeft } from 'lucide-react'
+import { getAuthRole } from '@/app/actions/auth'
+import { MailPortalNav } from '@/components/MailPortalNav'
 import { Sidebar } from '@/components/Sidebar'
 import { getMailboxById } from '@/lib/mail/permissions'
 import { getEmailById, isStalwartConfigured } from '@/lib/mail/stalwart'
@@ -16,14 +18,25 @@ export default async function EmailDetailPage({
   const { emailId } = await params
   const { mailboxId = '' } = await searchParams
 
-  const wrap = (content: React.ReactNode) => (
-    <div className="flex min-h-screen bg-background">
-      <Sidebar />
-      <main className="flex-1 p-6 lg:p-8 max-w-5xl mx-auto w-full min-w-0">
-        {content}
-      </main>
-    </div>
-  )
+  const role = await getAuthRole()
+  const isAdmin = role === 'admin'
+
+  const wrap = (content: React.ReactNode) =>
+    isAdmin ? (
+      <div className="flex min-h-screen bg-background">
+        <Sidebar />
+        <main className="flex-1 p-6 lg:p-8 max-w-5xl mx-auto w-full min-w-0">
+          {content}
+        </main>
+      </div>
+    ) : (
+      <div className="min-h-screen bg-background flex flex-col">
+        <MailPortalNav />
+        <main className="flex-1 p-6 lg:p-8 max-w-5xl mx-auto w-full min-w-0">
+          {content}
+        </main>
+      </div>
+    )
 
   if (!isStalwartConfigured()) {
     return wrap(
