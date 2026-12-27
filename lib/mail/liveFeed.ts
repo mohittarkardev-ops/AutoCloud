@@ -7,6 +7,8 @@ const FEED_COLLECTION = 'live_otp_feed'
 const META_COLLECTION = 'email_settings'
 const OTP_TTL_MS = 60 * 1000
 
+export type LiveFeedStatus = 'link_received' | 'otp_active' | 'otp_used' | 'expired'
+
 export interface LiveFeedRow {
   id: string
   registrationNo: string
@@ -16,6 +18,8 @@ export interface LiveFeedRow {
   otp?: string | null
   otpReceivedAt?: string | null
   otpExpiresAt?: string | null
+  otpUsedAt?: string | null
+  status: LiveFeedStatus
   subject?: string
   updatedAt: string
 }
@@ -113,6 +117,7 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
         if (link) {
           setFields.link = link
           setFields.linkReceivedAt = receivedDate
+          if (!otp) setFields.status = 'link_received'
         }
         if (otp) {
           const expiresAt = new Date(receivedDate.getTime() + OTP_TTL_MS)
@@ -120,6 +125,8 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
             setFields.otp = otp
             setFields.otpReceivedAt = receivedDate
             setFields.otpExpiresAt = expiresAt
+            setFields.otpUsedAt = null
+            setFields.status = 'otp_active'
           }
         }
 
@@ -156,7 +163,17 @@ export async function getLiveFeedRows(search?: string): Promise<LiveFeedRow[]> {
   // Expire OTPs whose 60-second window has elapsed
   await db.collection(FEED_COLLECTION).updateMany(
     { otpExpiresAt: { $lte: now }, otp: { $ne: null } },
-    { $set: { otp: null, otpExpiresAt: null } }
+    [
+      {
+        $set: {
+          otp: null,
+          otpExpiresAt: null,
+          status: {
+            $cond: [{ $eq: ['$status', 'otp_used'] }, 'otp_used', { $cond: [{ $ifNull: ['$link', false] }, 'link_received', 'expired'] }],
+          },
+        },
+      },
+    ]
   )
 
   const filter: Record<string, unknown> = {}
@@ -171,18 +188,88 @@ export async function getLiveFeedRows(search?: string): Promise<LiveFeedRow[]> {
     .limit(100)
     .toArray()
 
-  return docs.map((d) => ({
-    id: d._id.toString(),
-    registrationNo: String(d.registrationNo || ''),
-    proposalNo: d.proposalNo ? String(d.proposalNo) : undefined,
-    link: d.link ? String(d.link) : undefined,
-    linkReceivedAt: d.linkReceivedAt ? new Date(d.linkReceivedAt).toISOString() : undefined,
-    otp: d.otp ? String(d.otp) : null,
-    otpReceivedAt: d.otpReceivedAt ? new Date(d.otpReceivedAt).toISOString() : null,
-    otpExpiresAt: d.otpExpiresAt ? new Date(d.otpExpiresAt).toISOString() : null,
-    subject: d.subject ? String(d.subject) : undefined,
-    updatedAt: d.updatedAt ? new Date(d.updatedAt).toISOString() : new Date().toISOString(),
-  }))
+  return docs.map((d) => {
+    const hasActiveOtp = Boolean(d.otp && d.otpExpiresAt && new Date(d.otpExpiresAt).getTime() > now.getTime())
+    let status: LiveFeedStatus = (d.status as LiveFeedStatus) || 'link_received'
+    if (d.status === 'otp_used') status = 'otp_used'
+    else if (hasActiveOtp) status = 'otp_active'
+    else if (d.link) status = 'link_received'
+    else status = 'expired'
+
+    return {
+      id: d._id.toString(),
+      registrationNo: String(d.registrationNo || ''),
+      proposalNo: d.proposalNo ? String(d.proposalNo) : undefined,
+      link: d.link ? String(d.link) : undefined,
+      linkReceivedAt: d.linkReceivedAt ? new Date(d.linkReceivedAt).toISOString() : undefined,
+      otp: hasActiveOtp ? String(d.otp) : null,
+      otpReceivedAt: d.otpReceivedAt ? new Date(d.otpReceivedAt).toISOString() : null,
+      otpExpiresAt: hasActiveOtp && d.otpExpiresAt ? new Date(d.otpExpiresAt).toISOString() : null,
+      otpUsedAt: d.otpUsedAt ? new Date(d.otpUsedAt).toISOString() : null,
+      status,
+      subject: d.subject ? String(d.subject) : undefined,
+      updatedAt: d.updatedAt ? new Date(d.updatedAt).toISOString() : new Date().toISOString(),
+    }
+  })
+}
+
+export async function ingestWebhookEmail(input: {
+  subject?: string
+  text?: string
+  html?: string
+  receivedAt?: string
+}): Promise<{ ingested: boolean; registrationNo?: string; hasOtp?: boolean; hasLink?: boolean }> {
+  const subject = String(input.subject || '')
+  const text = String(input.text || '')
+  const html = String(input.html || '')
+  const plain = `${subject}\n${text || html.replace(/<[^>]+>/g, ' ')}`
+
+  const reg = extractRegistrationNo(plain)
+  if (!reg) return { ingested: false }
+
+  const proposalNo = extractProposalNo(plain)
+  const otp = extractOtp(plain)
+  const link = extractFormLink(text, html)
+  const receivedDate = input.receivedAt ? new Date(input.receivedAt) : new Date()
+
+  const setFields: Record<string, unknown> = {
+    registrationNo: reg,
+    subject,
+    updatedAt: new Date(),
+  }
+  if (proposalNo) setFields.proposalNo = proposalNo
+  if (link) {
+    setFields.link = link
+    setFields.linkReceivedAt = receivedDate
+    if (!otp) setFields.status = 'link_received'
+  }
+  if (otp) {
+    setFields.otp = otp
+    setFields.otpReceivedAt = receivedDate
+    setFields.otpExpiresAt = new Date(receivedDate.getTime() + OTP_TTL_MS)
+    setFields.otpUsedAt = null
+    setFields.status = 'otp_active'
+  }
+
+  const client = await clientPromise
+  const db = client.db(DB_NAME)
+  await db.collection(FEED_COLLECTION).updateOne(
+    { registrationNo: reg },
+    { $set: setFields, $setOnInsert: { createdAt: new Date() } },
+    { upsert: true }
+  )
+
+  return { ingested: true, registrationNo: reg, hasOtp: Boolean(otp), hasLink: Boolean(link) }
+}
+
+export async function markOtpUsed(registrationNo: string): Promise<void> {
+  if (!registrationNo) return
+  const client = await clientPromise
+  const db = client.db(DB_NAME)
+  await db.collection(FEED_COLLECTION).updateOne(
+    { registrationNo: registrationNo.trim().toUpperCase() },
+    { $set: { status: 'otp_used', otpUsedAt: new Date(), updatedAt: new Date() } }
+  )
 }
 
 export async function deleteLiveFeedRow(registrationNo: string): Promise<boolean> {

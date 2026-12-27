@@ -201,6 +201,7 @@ export default function LiveOtpFeedClient() {
             <thead>
               <tr className="border-b border-border bg-muted/30 text-left text-xs font-semibold text-muted-foreground">
                 <th className="py-3.5 px-5">Registration No.</th>
+                <th className="py-3.5 px-5">Status</th>
                 <th className="py-3.5 px-5">Proposal Link</th>
                 <th className="py-3.5 px-5">Live OTP (60s)</th>
                 <th className="py-3.5 px-5">Updated</th>
@@ -210,13 +211,13 @@ export default function LiveOtpFeedClient() {
             <tbody className="divide-y divide-border">
               {loading && rows.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-12 text-center text-muted-foreground">
+                  <td colSpan={6} className="py-12 text-center text-muted-foreground">
                     Syncing live feed...
                   </td>
                 </tr>
               ) : rows.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-12 text-center text-muted-foreground">
+                  <td colSpan={6} className="py-12 text-center text-muted-foreground">
                     No registration entries yet. Incoming proposal & OTP emails will appear here automatically.
                   </td>
                 </tr>
@@ -239,6 +240,26 @@ export default function LiveOtpFeedClient() {
                           <div className="text-[11px] text-muted-foreground mt-1">
                             Proposal #{row.proposalNo}
                           </div>
+                        )}
+                      </td>
+
+                      <td className="py-3.5 px-5 whitespace-nowrap">
+                        {row.status === 'otp_used' ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-[#E8F5EE] text-[#1F8A5B] border border-[#CBE8D8]">
+                            ✓ OTP Used
+                          </span>
+                        ) : activeOtp ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-[#FDF4E3] text-[#D98A1C] border border-[#F6E1B8]">
+                            ● OTP Active ({remainingSec}s)
+                          </span>
+                        ) : row.link ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-muted text-foreground border border-border">
+                            Link Received
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-[#FDEDED] text-[#E5484D] border border-[#F6CFCF]">
+                            Expired
+                          </span>
                         )}
                       </td>
 

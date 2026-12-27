@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import clientPromise from '@/lib/mongodb'
-import { getLiveFeedRows, syncLiveFeedFromStalwart } from '@/lib/mail/liveFeed'
+import { getLiveFeedRows, markOtpUsed, syncLiveFeedFromStalwart } from '@/lib/mail/liveFeed'
 import { listMailboxes, requireEmailSession } from '@/lib/mail/permissions'
 import { getEmailById, isStalwartConfigured, queryEmails } from '@/lib/mail/stalwart'
 
@@ -86,6 +86,7 @@ async function handleLookup(req: Request, params: {
         if (params.extract === 'otp' && row.otp && row.otpExpiresAt) {
           const otpRecMs = row.otpReceivedAt ? new Date(row.otpReceivedAt).getTime() : 0
           if (new Date(row.otpExpiresAt).getTime() > Date.now() && (!afterMs || otpRecMs >= afterMs)) {
+            markOtpUsed(row.registrationNo).catch(() => {})
             return NextResponse.json({
               success: true,
               found: true,
