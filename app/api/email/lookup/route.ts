@@ -28,12 +28,21 @@ function extractLink(text: string, html: string, linkContains?: string, customRe
     return (m?.[1] || m?.[0] || '').replace(/&amp;/g, '&') || null
   }
 
+  // Skip "Use OTP" emails when looking for a proposal form link (they only contain WhatsApp/footer links)
+  if (/Use OTP\s+\d{4,8}/i.test(combined) && !/ilgi\.co\/ICICIL\//i.test(combined)) {
+    return null
+  }
+
+  const isExcludedAnchor = (innerText: string) =>
+    /7738282666|whatsapp|www\.icicilombard\.com|customersupport|1800\s*2666/i.test(innerText)
+
   // 1. Prefer the exact <a href="..."> whose visible text contains ilgi.co/ICICIL/
   if (html) {
     const anchorRe = /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
     for (const m of html.matchAll(anchorRe)) {
       const href = m[1].replace(/&amp;/g, '&').trim()
-      const innerText = m[2].replace(/<[^>]+>/g, '').trim()
+      const innerText = m[2].replace(/<[^>]+>/g, '').replace(/&nbsp;/gi, ' ').trim()
+      if (isExcludedAnchor(innerText)) continue
       if (/ilgi\.co\/ICICIL\//i.test(innerText) || /ilgi\.co\/ICICIL\//i.test(href)) {
         if (!linkContains || href.toLowerCase().includes(linkContains.toLowerCase())) {
           return href
@@ -50,16 +59,13 @@ function extractLink(text: string, html: string, linkContains?: string, customRe
     return ilgi
   }
 
-  if (linkContains) {
+  // Never fall back to generic delivery.icicilombard.com (could be WhatsApp/website footer)
+  if (linkContains && !/delivery\.icicilombard\.com/i.test(linkContains)) {
     const needle = linkContains.toLowerCase()
     const match = urls.find((u) => u.toLowerCase().includes(needle))
     if (match) return match
   }
-  // Prefer non-tracking / non-static asset links
-  const preferred = urls.find(
-    (u) => !/\.(png|jpg|jpeg|gif|svg|css|js|woff2?)(\?|$)/i.test(u) && !u.includes('w3.org')
-  )
-  return preferred || urls[0] || null
+  return null
 }
 
 async function authorizeRequest(req: Request, body?: Record<string, unknown>): Promise<boolean> {
@@ -153,7 +159,7 @@ async function handleLookup(req: Request, params: {
       queryEmails(mb, {
         q: params.query,
         allNonTrash: true,
-        limit: 5,
+        limit: 10,
         includeCounts: false,
       })
     )

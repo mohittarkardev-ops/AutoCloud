@@ -51,27 +51,33 @@ function extractOtp(text: string): string | null {
 }
 
 function extractFormLink(text: string, html: string): string | null {
+  const combined = `${html}\n${text}`
+  if (/Use OTP\s+\d{4,8}/i.test(combined) && !/ilgi\.co\/ICICIL\//i.test(combined)) {
+    return null
+  }
+
   // 1. Prefer the exact <a href="..."> whose visible text contains ilgi.co/ICICIL/
   if (html) {
     const anchorRe = /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
     for (const m of html.matchAll(anchorRe)) {
       const href = m[1].replace(/&amp;/g, '&').trim()
-      const innerText = m[2].replace(/<[^>]+>/g, '').trim()
+      const innerText = m[2].replace(/<[^>]+>/g, '').replace(/&nbsp;/gi, ' ').trim()
+      if (/7738282666|whatsapp|www\.icicilombard\.com|customersupport|1800\s*2666/i.test(innerText)) {
+        continue
+      }
       if (/ilgi\.co\/ICICIL\//i.test(innerText) || /ilgi\.co\/ICICIL\//i.test(href)) {
         return href
       }
     }
   }
 
-  // 2. Fallback to ilgi.co/ICICIL/ in plain text
-  const combined = `${html}\n${text}`
+  // 2. Fallback to ilgi.co/ICICIL/ or nysa.icicilombard.com only (never generic delivery.icicilombard.com)
   const urls = (combined.match(/https?:\/\/[^\s"'<>)\]]+/gi) || []).map((u) =>
     u.replace(/&amp;/g, '&')
   )
   return (
     urls.find((u) => /ilgi\.co\/ICICIL/i.test(u)) ||
     urls.find((u) => /nysa\.icicilombard\.com/i.test(u)) ||
-    urls.find((u) => /delivery\.icicilombard\.com/i.test(u)) ||
     null
   )
 }
