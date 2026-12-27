@@ -89,7 +89,7 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
       const client = await clientPromise
       const db = client.db(DB_NAME)
 
-      const stateDoc = await db.collection(META_COLLECTION).findOne({ key: 'live_feed_sync_v2' })
+      const stateDoc = await db.collection(META_COLLECTION).findOne({ key: 'live_feed_sync_v3' })
       const seenIds = new Set<string>(Array.isArray(stateDoc?.seenIds) ? stateDoc.seenIds : [])
 
       const mailboxes = (await listMailboxes()).filter((m) => m.active)
@@ -97,7 +97,7 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
 
       const results = await Promise.all(
         mailboxes.map((mb) =>
-          queryEmails(mb, { allNonTrash: true, limit: 25, includeCounts: false })
+          queryEmails(mb, { allNonTrash: true, limit: 100, includeCounts: false })
         )
       )
 
@@ -156,8 +156,8 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
       // Keep the most recent 300 seen IDs to avoid unbounded growth
       const trimmedSeen = Array.from(seenIds).slice(-300)
       await db.collection(META_COLLECTION).updateOne(
-        { key: 'live_feed_sync_v2' },
-        { $set: { key: 'live_feed_sync_v2', seenIds: trimmedSeen, updatedAt: new Date() } },
+        { key: 'live_feed_sync_v3' },
+        { $set: { key: 'live_feed_sync_v3', seenIds: trimmedSeen, updatedAt: new Date() } },
         { upsert: true }
       )
     } finally {
