@@ -1,4 +1,4 @@
-export type MailFolderRole = 'inbox' | 'starred' | 'archive' | 'trash'
+export type MailFolderRole = 'inbox' | 'starred' | 'archive' | 'junk' | 'trash'
 
 export interface MailboxConfig {
   id: string
@@ -14,6 +14,7 @@ export interface FolderCounts {
   inbox: { total: number; unread: number }
   starred: { total: number; unread: number }
   archive: { total: number; unread: number }
+  junk: { total: number; unread: number }
   trash: { total: number; unread: number }
 }
 

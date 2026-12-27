@@ -81,7 +81,7 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
 
       const results = await Promise.all(
         mailboxes.map((mb) =>
-          queryEmails(mb, { folder: 'inbox', limit: 25, includeCounts: false })
+          queryEmails(mb, { allNonTrash: true, limit: 25, includeCounts: false })
         )
       )
 

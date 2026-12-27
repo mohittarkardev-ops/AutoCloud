@@ -14,6 +14,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldAlert,
   SlidersHorizontal,
   Square,
   Star,
@@ -34,6 +35,7 @@ const EMPTY_COUNTS: FolderCounts = {
   inbox: { total: 0, unread: 0 },
   starred: { total: 0, unread: 0 },
   archive: { total: 0, unread: 0 },
+  junk: { total: 0, unread: 0 },
   trash: { total: 0, unread: 0 },
 }
 
@@ -45,6 +47,7 @@ const FOLDERS: Array<{
   { key: 'inbox', label: 'Inbox', icon: Inbox },
   { key: 'starred', label: 'Starred', icon: Star },
   { key: 'archive', label: 'Archive', icon: Archive },
+  { key: 'junk', label: 'Junk', icon: ShieldAlert },
   { key: 'trash', label: 'Trash', icon: Trash2 },
 ]
 
@@ -52,6 +55,7 @@ const FOLDER_LABELS: Record<MailFolderRole, string> = {
   inbox: 'Inbox',
   starred: 'Starred',
   archive: 'Archive',
+  junk: 'Junk',
   trash: 'Trash',
 }
 

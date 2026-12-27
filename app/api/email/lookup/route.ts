@@ -127,7 +127,7 @@ async function handleLookup(req: Request, params: {
     selected.map((mb) =>
       queryEmails(mb, {
         q: params.query,
-        folder: 'inbox',
+        allNonTrash: true,
         limit: 5,
         includeCounts: false,
       })

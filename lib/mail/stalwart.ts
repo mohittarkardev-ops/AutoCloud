@@ -165,7 +165,7 @@ async function getJmapMailboxes(mailbox?: MailboxConfig | null, forceRefresh = f
   return list
 }
 
-function findMailboxByRole(mailboxes: JmapMailbox[], role: 'inbox' | 'archive' | 'trash'): JmapMailbox | undefined {
+function findMailboxByRole(mailboxes: JmapMailbox[], role: 'inbox' | 'archive' | 'junk' | 'trash'): JmapMailbox | undefined {
   const byRole = mailboxes.find((m) => (m.role || '').toLowerCase() === role)
   if (byRole) return byRole
   return mailboxes.find((m) => m.name.toLowerCase() === role)
@@ -179,6 +179,8 @@ function resolveFolderFromIds(
   if (mailboxIds) {
     const trash = findMailboxByRole(jmapMailboxes, 'trash')
     if (trash && mailboxIds[trash.id]) return 'trash'
+    const junk = findMailboxByRole(jmapMailboxes, 'junk')
+    if (junk && mailboxIds[junk.id]) return 'junk'
     const archive = findMailboxByRole(jmapMailboxes, 'archive')
     if (archive && mailboxIds[archive.id]) return 'archive'
   }
@@ -201,18 +203,20 @@ function buildCountsFromResponses(
 ): FolderCounts {
   const inbox = findMailboxByRole(jmapMailboxes, 'inbox')
   const archive = findMailboxByRole(jmapMailboxes, 'archive')
+  const junk = findMailboxByRole(jmapMailboxes, 'junk')
   const trash = findMailboxByRole(jmapMailboxes, 'trash')
   return {
     inbox: { total: inbox?.totalEmails || 0, unread: inbox?.unreadEmails || 0 },
     starred: { total: starredTotal, unread: starredUnread },
     archive: { total: archive?.totalEmails || 0, unread: archive?.unreadEmails || 0 },
+    junk: { total: junk?.totalEmails || 0, unread: junk?.unreadEmails || 0 },
     trash: { total: trash?.totalEmails || 0, unread: trash?.unreadEmails || 0 },
   }
 }
 
 export async function queryEmails(
   mailbox: MailboxConfig,
-  filters: SearchFilters & { includeCounts?: boolean }
+  filters: SearchFilters & { includeCounts?: boolean; allNonTrash?: boolean }
 ): Promise<{ emails: EmailSummary[]; total: number; counts: FolderCounts }> {
   // Use cached mailbox IDs so we don't pay an extra roundtrip before querying;
   // Mailbox/get is ALSO included inside the single batch call below when includeCounts is true.
@@ -220,7 +224,13 @@ export async function queryEmails(
   const folder = filters.folder || 'inbox'
   const jmapFilter: Record<string, unknown> = {}
 
-  if (folder === 'starred') {
+  if (filters.allNonTrash) {
+    const inboxBox = findMailboxByRole(jmapMailboxes, 'inbox')
+    const junkBox = findMailboxByRole(jmapMailboxes, 'junk')
+    const ids = [inboxBox?.id, junkBox?.id].filter(Boolean) as string[]
+    if (ids.length === 1) jmapFilter.inMailbox = ids[0]
+    else if (ids.length > 1) jmapFilter.inMailboxOtherThan = [findMailboxByRole(jmapMailboxes, 'trash')?.id].filter(Boolean)
+  } else if (folder === 'starred') {
     jmapFilter.hasKeyword = '$flagged'
   } else {
     const targetBox = findMailboxByRole(jmapMailboxes, folder)

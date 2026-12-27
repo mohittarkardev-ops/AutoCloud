@@ -7,6 +7,7 @@ const EMPTY_COUNTS: FolderCounts = {
   inbox: { total: 0, unread: 0 },
   starred: { total: 0, unread: 0 },
   archive: { total: 0, unread: 0 },
+  junk: { total: 0, unread: 0 },
   trash: { total: 0, unread: 0 },
 }
 
@@ -64,6 +65,7 @@ export async function GET(req: Request) {
         inbox: { total: acc.inbox.total + r.counts.inbox.total, unread: acc.inbox.unread + r.counts.inbox.unread },
         starred: { total: acc.starred.total + r.counts.starred.total, unread: acc.starred.unread + r.counts.starred.unread },
         archive: { total: acc.archive.total + r.counts.archive.total, unread: acc.archive.unread + r.counts.archive.unread },
+        junk: { total: acc.junk.total + r.counts.junk.total, unread: acc.junk.unread + r.counts.junk.unread },
         trash: { total: acc.trash.total + r.counts.trash.total, unread: acc.trash.unread + r.counts.trash.unread },
       }),
       EMPTY_COUNTS
