@@ -92,6 +92,10 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
   const [selectedMailboxId, setSelectedMailboxId] = useState<string>('all')
   const [folder, setFolder] = useState<MailFolderRole>('inbox')
   const [emails, setEmails] = useState<EmailSummary[]>([])
+  const [total, setTotal] = useState<number>(0)
+  const [page, setPage] = useState<number>(1)
+  const [pageSize, setPageSize] = useState<number>(50)
+  const [emptying, setEmptying] = useState<boolean>(false)
   const [counts, setCounts] = useState<FolderCounts>(EMPTY_COUNTS)
   const [loading, setLoading] = useState<boolean>(true)
   const [manualRefreshing, setManualRefreshing] = useState<boolean>(false)
@@ -149,6 +153,8 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
         const params = new URLSearchParams({
           folder,
           mailboxId: selectedMailboxId,
+          page: String(page),
+          limit: String(pageSize),
         })
 
         let url = `/api/email?${params.toString()}`
@@ -170,6 +176,7 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
         setConfigured(data.configured !== false)
         if (Array.isArray(data.mailboxes)) setMailboxes(data.mailboxes)
         setEmails(data.emails || [])
+        setTotal(Number(data.total ?? (data.emails || []).length))
         if (data.counts) setCounts(data.counts)
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') return
@@ -182,7 +189,7 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
         }
       }
     },
-    [folder, selectedMailboxId, hasActiveFilters, q, fromFilter, subjectFilter, dateFrom, dateTo]
+    [folder, selectedMailboxId, page, pageSize, hasActiveFilters, q, fromFilter, subjectFilter, dateFrom, dateTo]
   )
 
   const fetchRef = useRef(fetchEmails)
@@ -317,12 +324,44 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
     }
   }
 
+  const handleEmptyFolder = async () => {
+    const isTrash = folder === 'trash'
+    const label = FOLDER_LABELS[folder]
+    const msg = isTrash
+      ? `Permanently delete ALL emails in ${label}? This cannot be undone.`
+      : `Move ALL emails in ${label} to Trash?`
+    if (!window.confirm(msg)) return
+
+    setEmptying(true)
+    try {
+      const res = await fetch('/api/email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'emptyFolder',
+          folder,
+          mailboxId: selectedMailboxId,
+          permanent: isTrash,
+        }),
+      })
+      if (res.ok) {
+        setSelectedKeys(new Set())
+        setActiveEmail(null)
+        setPage(1)
+        await fetchEmails({ manual: true })
+      }
+    } finally {
+      setEmptying(false)
+    }
+  }
+
   const resetFilters = () => {
     setQ('')
     setFromFilter('')
     setSubjectFilter('')
     setDateFrom('')
     setDateTo('')
+    setPage(1)
   }
 
   const handleAddMailbox = async (e: React.FormEvent) => {
@@ -431,6 +470,7 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
                 value={selectedMailboxId}
                 onChange={(e) => {
                   setSelectedMailboxId(e.target.value)
+                  setPage(1)
                   setSelectedKeys(new Set())
                 }}
                 className="h-9 rounded-full border border-border bg-card pl-3.5 pr-8 text-xs font-medium text-foreground leading-none focus:outline-none focus:ring-2 focus:ring-primary/30 cursor-pointer [appearance:none] [-webkit-appearance:none]"
@@ -509,6 +549,7 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
                   onClick={() => {
                     setEmails([])
                     setFolder(key)
+                    setPage(1)
                     setSelectedKeys(new Set())
                     setActiveEmail(null)
                   }}
@@ -630,7 +671,7 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
               {selectedKeys.size > 0 ? `${selectedKeys.size} selected` : `Select all (${emails.length})`}
             </button>
 
-            {selectedKeys.size > 0 && (
+            {selectedKeys.size > 0 ? (
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -660,6 +701,17 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
                   <Trash2 size={15} />
                 </button>
               </div>
+            ) : (
+              total > 0 && (
+                <button
+                  type="button"
+                  onClick={handleEmptyFolder}
+                  disabled={emptying}
+                  className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-[#FDEDED] text-[#E5484D] hover:opacity-90 disabled:opacity-50"
+                >
+                  {emptying ? 'Clearing...' : folder === 'trash' ? 'Empty Trash' : `Clear ${FOLDER_LABELS[folder]}`}
+                </button>
+              )
             )}
           </div>
 
@@ -758,6 +810,45 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
               })
             )}
           </div>
+
+          {/* Pagination Footer */}
+          {total > 0 && (
+            <div className="flex items-center justify-between px-4 py-2.5 border-t border-border bg-muted/20 text-xs text-muted-foreground shrink-0">
+              <span>
+                {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total.toLocaleString()}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <select
+                  aria-label="Emails per page"
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value))
+                    setPage(1)
+                  }}
+                  className="h-7 rounded-full border border-border bg-card px-2 text-[11px] text-foreground"
+                >
+                  <option value={50}>50 / pg</option>
+                  <option value={100}>100 / pg</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={page <= 1 || loading}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="h-7 px-2.5 rounded-full border border-border bg-card text-foreground disabled:opacity-40 hover:bg-accent"
+                >
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={page * pageSize >= total || loading}
+                  onClick={() => setPage((p) => p + 1)}
+                  className="h-7 px-2.5 rounded-full border border-border bg-card text-foreground disabled:opacity-40 hover:bg-accent"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Reading Pane */}

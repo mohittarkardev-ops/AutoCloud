@@ -419,6 +419,8 @@ export async function getEmailById(
   }
 }
 
+const JMAP_MAX_SET = 500
+
 export async function updateEmails(
   mailbox: MailboxConfig,
   ids: string[],
@@ -427,34 +429,70 @@ export async function updateEmails(
   if (!ids.length) return
 
   if (action === 'destroy') {
-    await callJmap(mailbox, [['Email/set', { destroy: ids }, 's1']])
+    for (let i = 0; i < ids.length; i += JMAP_MAX_SET) {
+      const chunk = ids.slice(i, i + JMAP_MAX_SET)
+      await callJmap(mailbox, [['Email/set', { destroy: chunk }, 's1']])
+    }
     return
   }
 
   const jmapMailboxes = (action === 'trash' || action === 'archive' || action === 'inbox')
     ? await getJmapMailboxes(mailbox)
     : []
-  const update: Record<string, Record<string, unknown>> = {}
 
-  for (const id of ids) {
-    if (action === 'markRead') {
-      update[id] = { 'keywords/$seen': true }
-    } else if (action === 'markUnread') {
-      update[id] = { 'keywords/$seen': null }
-    } else if (action === 'star') {
-      update[id] = { 'keywords/$flagged': true }
-    } else if (action === 'unstar') {
-      update[id] = { 'keywords/$flagged': null }
-    } else if (action === 'trash' || action === 'archive' || action === 'inbox') {
-      const targetBox = findMailboxByRole(jmapMailboxes, action)
-      if (!targetBox) {
-        throw new Error(`Mailbox folder '${action}' not found in Stalwart`)
+  for (let i = 0; i < ids.length; i += JMAP_MAX_SET) {
+    const chunk = ids.slice(i, i + JMAP_MAX_SET)
+    const update: Record<string, Record<string, unknown>> = {}
+
+    for (const id of chunk) {
+      if (action === 'markRead') {
+        update[id] = { 'keywords/$seen': true }
+      } else if (action === 'markUnread') {
+        update[id] = { 'keywords/$seen': null }
+      } else if (action === 'star') {
+        update[id] = { 'keywords/$flagged': true }
+      } else if (action === 'unstar') {
+        update[id] = { 'keywords/$flagged': null }
+      } else if (action === 'trash' || action === 'archive' || action === 'inbox') {
+        const targetBox = findMailboxByRole(jmapMailboxes, action)
+        if (!targetBox) {
+          throw new Error(`Mailbox folder '${action}' not found in Stalwart`)
+        }
+        update[id] = { mailboxIds: { [targetBox.id]: true } }
       }
-      update[id] = { mailboxIds: { [targetBox.id]: true } }
     }
+
+    await callJmap(mailbox, [['Email/set', { update }, 's1']])
+  }
+}
+
+export async function emptyFolder(
+  mailbox: MailboxConfig,
+  folder: MailFolderRole,
+  permanent: boolean
+): Promise<number> {
+  const jmapMailboxes = await getJmapMailboxes(mailbox, true)
+  const filter: Record<string, unknown> = {}
+  if (folder === 'starred') {
+    filter.hasKeyword = '$flagged'
+  } else {
+    const box = findMailboxByRole(jmapMailboxes, folder)
+    if (!box) return 0
+    filter.inMailbox = box.id
   }
 
-  await callJmap(mailbox, [['Email/set', { update }, 's1']])
+  let affected = 0
+  while (true) {
+    const { methodResponses } = await callJmap(mailbox, [
+      ['Email/query', { filter, limit: JMAP_MAX_SET }, 'q1'],
+    ])
+    const ids = (methodResponses.find((r) => r[2] === 'q1')?.[1]?.ids as string[] | undefined) || []
+    if (!ids.length) break
+    await updateEmails(mailbox, ids, permanent ? 'destroy' : 'trash')
+    affected += ids.length
+    if (ids.length < JMAP_MAX_SET) break
+  }
+  return affected
 }
 
 export async function purgeOlderThan(
@@ -467,22 +505,27 @@ export async function purgeOlderThan(
   if (!targetBox) return 0
 
   const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()
-  const { methodResponses } = await callJmap(mailbox, [
-    [
-      'Email/query',
-      {
-        filter: { inMailbox: targetBox.id, before: cutoff },
-        limit: 500,
-      },
-      'q1',
-    ],
-  ])
+  let deleted = 0
+  while (true) {
+    const { methodResponses } = await callJmap(mailbox, [
+      [
+        'Email/query',
+        {
+          filter: { inMailbox: targetBox.id, before: cutoff },
+          limit: JMAP_MAX_SET,
+        },
+        'q1',
+      ],
+    ])
 
-  const ids = (methodResponses.find((r) => r[2] === 'q1')?.[1]?.ids as string[] | undefined) || []
-  if (!ids.length) return 0
+    const ids = (methodResponses.find((r) => r[2] === 'q1')?.[1]?.ids as string[] | undefined) || []
+    if (!ids.length) break
 
-  await callJmap(mailbox, [['Email/set', { destroy: ids }, 's1']])
-  return ids.length
+    await callJmap(mailbox, [['Email/set', { destroy: ids }, 's1']])
+    deleted += ids.length
+    if (ids.length < JMAP_MAX_SET) break
+  }
+  return deleted
 }
 
 export async function openStalwartEventStream(mailbox?: MailboxConfig | null): Promise<Response> {

@@ -16,7 +16,9 @@ export async function GET(req: Request) {
     const dateTo = searchParams.get('dateTo') || undefined
     const folder = (searchParams.get('folder') || 'inbox') as MailFolderRole
     const mailboxId = searchParams.get('mailboxId') || ''
-    const limit = Number(searchParams.get('limit') || 40)
+    const limit = Math.min(100, Math.max(10, Number(searchParams.get('limit') || 50)))
+    const page = Math.max(1, Number(searchParams.get('page') || 1))
+    const offset = (page - 1) * limit
 
     if (!isStalwartConfigured()) {
       return NextResponse.json({ success: true, configured: false, emails: [], total: 0 })
@@ -29,7 +31,7 @@ export async function GET(req: Request) {
 
     const results = await Promise.all(
       selected.map((mb) =>
-        queryEmails(mb, { q, from, subject, dateFrom, dateTo, folder, limit, includeCounts: false })
+        queryEmails(mb, { q, from, subject, dateFrom, dateTo, folder, limit, offset, includeCounts: false })
       )
     )
 

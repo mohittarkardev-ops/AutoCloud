@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getMailboxById, listMailboxes, requireEmailSession } from '@/lib/mail/permissions'
-import { isStalwartConfigured, queryEmails, updateEmails } from '@/lib/mail/stalwart'
+import { emptyFolder, isStalwartConfigured, queryEmails, updateEmails } from '@/lib/mail/stalwart'
 import type { BulkEmailAction, FolderCounts, MailFolderRole } from '@/lib/mail/types'
 
 const EMPTY_COUNTS: FolderCounts = {
@@ -19,8 +19,11 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url)
     const folder = (searchParams.get('folder') || 'inbox') as MailFolderRole
     const mailboxId = searchParams.get('mailboxId') || ''
-    const limit = Number(searchParams.get('limit') || 30)
-    const offset = Number(searchParams.get('offset') || 0)
+    const limit = Math.min(100, Math.max(10, Number(searchParams.get('limit') || 50)))
+    const page = Math.max(1, Number(searchParams.get('page') || 1))
+    const offset = searchParams.has('offset')
+      ? Math.max(0, Number(searchParams.get('offset') || 0))
+      : (page - 1) * limit
 
     const mailboxes = await listMailboxes()
     if (!isStalwartConfigured()) {
@@ -94,7 +97,24 @@ export async function POST(req: Request) {
 
   try {
     const body = await req.json()
-    const action = body.action as BulkEmailAction
+    const action = body.action as BulkEmailAction | 'emptyFolder'
+
+    if (action === 'emptyFolder') {
+      const folder = (body.folder || 'trash') as MailFolderRole
+      const mailboxId = String(body.mailboxId || 'all')
+      const permanent = Boolean(body.permanent ?? folder === 'trash')
+      const mailboxes = (await listMailboxes()).filter((m) => m.active)
+      const selected =
+        mailboxId && mailboxId !== 'all'
+          ? mailboxes.filter((m) => m.id === mailboxId)
+          : mailboxes
+      let affected = 0
+      for (const mb of selected) {
+        affected += await emptyFolder(mb, folder, permanent)
+      }
+      return NextResponse.json({ success: true, affected })
+    }
+
     const items = Array.isArray(body.items)
       ? (body.items as Array<{ id: string; mailboxId: string }>)
       : []
