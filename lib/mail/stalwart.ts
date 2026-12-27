@@ -56,6 +56,20 @@ function buildAuthHeader(mailbox?: MailboxConfig | null): string {
   return `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`
 }
 
+async function fetchWithRetry(url: string, init: RequestInit, retries = 3): Promise<Response> {
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const res = await fetch(url, init)
+    if (res.status !== 429 && res.status !== 503) {
+      return res
+    }
+    if (attempt === retries) return res
+    const retryAfterSec = Number(res.headers.get('retry-after') || 0)
+    const delayMs = retryAfterSec > 0 ? Math.min(3000, retryAfterSec * 1000) : 400 * (attempt + 1)
+    await new Promise((r) => setTimeout(r, delayMs))
+  }
+  return fetch(url, init)
+}
+
 async function fetchJmapSession(mailbox?: MailboxConfig | null): Promise<JmapSession> {
   const baseUrl = getStalwartBaseUrl()
   if (!baseUrl) {
@@ -69,7 +83,7 @@ async function fetchJmapSession(mailbox?: MailboxConfig | null): Promise<JmapSes
   }
 
   const authHeader = buildAuthHeader(mailbox)
-  let res = await fetch(`${baseUrl}/.well-known/jmap`, {
+  let res = await fetchWithRetry(`${baseUrl}/.well-known/jmap`, {
     method: 'GET',
     headers: {
       Authorization: authHeader,
@@ -84,7 +98,7 @@ async function fetchJmapSession(mailbox?: MailboxConfig | null): Promise<JmapSes
     const location = res.headers.get('location')
     if (location) {
       const targetUrl = location.startsWith('http') ? location : `${baseUrl}${location}`
-      res = await fetch(targetUrl, {
+      res = await fetchWithRetry(targetUrl, {
         method: 'GET',
         headers: {
           Authorization: authHeader,
@@ -120,7 +134,7 @@ async function callJmap(
     throw new Error('Stalwart JMAP session did not return a mail accountId.')
   }
 
-  const res = await fetch(session.apiUrl, {
+  const res = await fetchWithRetry(session.apiUrl, {
     method: 'POST',
     headers: {
       Authorization: buildAuthHeader(mailbox),
