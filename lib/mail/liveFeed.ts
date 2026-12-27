@@ -48,13 +48,29 @@ function extractOtp(text: string): string | null {
 }
 
 function extractFormLink(text: string, html: string): string | null {
+  // 1. Prefer the exact <a href="..."> whose visible text contains ilgi.co/ICICIL/
+  if (html) {
+    const anchorRe = /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
+    for (const m of html.matchAll(anchorRe)) {
+      const href = m[1].replace(/&amp;/g, '&').trim()
+      const innerText = m[2].replace(/<[^>]+>/g, '').trim()
+      if (/ilgi\.co\/ICICIL\//i.test(innerText) || /ilgi\.co\/ICICIL\//i.test(href)) {
+        return href
+      }
+    }
+  }
+
+  // 2. Fallback to ilgi.co/ICICIL/ in plain text
   const combined = `${html}\n${text}`
-  const urls = combined.match(/https?:\/\/[^\s"'<>)\]]+/gi) || []
-  const preferred =
-    urls.find((u) => /delivery\.icicilombard\.com/i.test(u)) ||
+  const urls = (combined.match(/https?:\/\/[^\s"'<>)\]]+/gi) || []).map((u) =>
+    u.replace(/&amp;/g, '&')
+  )
+  return (
     urls.find((u) => /ilgi\.co\/ICICIL/i.test(u)) ||
-    urls.find((u) => /nysa\.icicilombard\.com/i.test(u))
-  return preferred || null
+    urls.find((u) => /nysa\.icicilombard\.com/i.test(u)) ||
+    urls.find((u) => /delivery\.icicilombard\.com/i.test(u)) ||
+    null
+  )
 }
 
 /**
@@ -73,7 +89,7 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
       const client = await clientPromise
       const db = client.db(DB_NAME)
 
-      const stateDoc = await db.collection(META_COLLECTION).findOne({ key: 'live_feed_sync' })
+      const stateDoc = await db.collection(META_COLLECTION).findOne({ key: 'live_feed_sync_v2' })
       const seenIds = new Set<string>(Array.isArray(stateDoc?.seenIds) ? stateDoc.seenIds : [])
 
       const mailboxes = (await listMailboxes()).filter((m) => m.active)
@@ -140,8 +156,8 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
       // Keep the most recent 300 seen IDs to avoid unbounded growth
       const trimmedSeen = Array.from(seenIds).slice(-300)
       await db.collection(META_COLLECTION).updateOne(
-        { key: 'live_feed_sync' },
-        { $set: { key: 'live_feed_sync', seenIds: trimmedSeen, updatedAt: new Date() } },
+        { key: 'live_feed_sync_v2' },
+        { $set: { key: 'live_feed_sync_v2', seenIds: trimmedSeen, updatedAt: new Date() } },
         { upsert: true }
       )
     } finally {

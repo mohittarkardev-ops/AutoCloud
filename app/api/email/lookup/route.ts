@@ -22,9 +22,31 @@ function extractLink(text: string, html: string, linkContains?: string, customRe
   const combined = `${html}\n${text}`
   if (customRegex) {
     const m = combined.match(new RegExp(customRegex, 'i'))
-    return m?.[1] || m?.[0] || null
+    return (m?.[1] || m?.[0] || '').replace(/&amp;/g, '&') || null
   }
-  const urls = combined.match(/https?:\/\/[^\s"'<>)\]]+/gi) || []
+
+  // 1. Prefer the exact <a href="..."> whose visible text contains ilgi.co/ICICIL/
+  if (html) {
+    const anchorRe = /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
+    for (const m of html.matchAll(anchorRe)) {
+      const href = m[1].replace(/&amp;/g, '&').trim()
+      const innerText = m[2].replace(/<[^>]+>/g, '').trim()
+      if (/ilgi\.co\/ICICIL\//i.test(innerText) || /ilgi\.co\/ICICIL\//i.test(href)) {
+        if (!linkContains || href.toLowerCase().includes(linkContains.toLowerCase())) {
+          return href
+        }
+      }
+    }
+  }
+
+  const urls = (combined.match(/https?:\/\/[^\s"'<>)\]]+/gi) || []).map((u) =>
+    u.replace(/&amp;/g, '&')
+  )
+  const ilgi = urls.find((u) => /ilgi\.co\/ICICIL\//i.test(u))
+  if (ilgi && (!linkContains || ilgi.toLowerCase().includes(linkContains.toLowerCase()))) {
+    return ilgi
+  }
+
   if (linkContains) {
     const needle = linkContains.toLowerCase()
     const match = urls.find((u) => u.toLowerCase().includes(needle))
