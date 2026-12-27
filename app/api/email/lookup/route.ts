@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import clientPromise from '@/lib/mongodb'
+import { getLiveFeedRows, syncLiveFeedFromStalwart } from '@/lib/mail/liveFeed'
 import { listMailboxes, requireEmailSession } from '@/lib/mail/permissions'
 import { getEmailById, isStalwartConfigured, queryEmails } from '@/lib/mail/stalwart'
 
@@ -71,6 +72,44 @@ async function handleLookup(req: Request, params: {
       { success: false, message: 'Stalwart is not configured' },
       { status: 503 }
     )
+  }
+
+  // Fast path: check debounced Stalwart sync + MongoDB live_otp_feed first (low server load)
+  const regMatch = params.query.match(/\b([A-Z]{2}\d{1,2}[A-Z]{1,3}\d{3,4})\b/i)
+  if (regMatch && !params.regex && (params.extract === 'otp' || params.extract === 'link')) {
+    try {
+      await syncLiveFeedFromStalwart(false)
+      const feedRows = await getLiveFeedRows(regMatch[1])
+      const row = feedRows[0]
+      if (row) {
+        const afterMs = params.after ? new Date(params.after).getTime() : 0
+        if (params.extract === 'otp' && row.otp && row.otpExpiresAt) {
+          const otpRecMs = row.otpReceivedAt ? new Date(row.otpReceivedAt).getTime() : 0
+          if (new Date(row.otpExpiresAt).getTime() > Date.now() && (!afterMs || otpRecMs >= afterMs)) {
+            return NextResponse.json({
+              success: true,
+              found: true,
+              value: row.otp,
+              subject: row.subject || '',
+              receivedAt: row.otpReceivedAt,
+            })
+          }
+        }
+        if (params.extract === 'link' && row.link) {
+          if (!params.linkContains || row.link.toLowerCase().includes(params.linkContains.toLowerCase())) {
+            return NextResponse.json({
+              success: true,
+              found: true,
+              value: row.link,
+              subject: row.subject || '',
+              receivedAt: row.linkReceivedAt,
+            })
+          }
+        }
+      }
+    } catch {
+      // Fall through to direct JMAP query
+    }
   }
 
   const mailboxes = (await listMailboxes()).filter((m) => m.active)

@@ -1,0 +1,332 @@
+'use client'
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  Check,
+  Clock,
+  Copy,
+  ExternalLink,
+  RefreshCw,
+  Search,
+  Trash2,
+  Zap,
+} from 'lucide-react'
+import type { LiveFeedRow } from '@/lib/mail/liveFeed'
+
+export default function LiveOtpFeedClient() {
+  const [rows, setRows] = useState<LiveFeedRow[]>([])
+  const [search, setSearch] = useState<string>('')
+  const [loading, setLoading] = useState<boolean>(true)
+  const [refreshing, setRefreshing] = useState<boolean>(false)
+  const [liveConnected, setLiveConnected] = useState<boolean>(false)
+  const [nowMs, setNowMs] = useState<number>(() => Date.now())
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const fetchFeed = useCallback(
+    async (opts?: { force?: boolean; background?: boolean }) => {
+      if (!opts?.background) setLoading(true)
+      if (opts?.force) setRefreshing(true)
+      setError(null)
+      try {
+        const params = new URLSearchParams()
+        if (search.trim()) params.set('q', search.trim())
+        if (opts?.force) params.set('force', 'true')
+        const res = await fetch(`/api/email/live-feed?${params.toString()}`, {
+          cache: 'no-store',
+        })
+        const data = await res.json()
+        if (!res.ok || !data.success) {
+          throw new Error(data.message || 'Failed to load live OTP feed')
+        }
+        setRows(data.rows || [])
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load live OTP feed')
+      } finally {
+        setLoading(false)
+        setRefreshing(false)
+      }
+    },
+    [search]
+  )
+
+  const fetchRef = useRef(fetchFeed)
+  useEffect(() => {
+    fetchRef.current = fetchFeed
+  }, [fetchFeed])
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      fetchFeed()
+    }, search ? 250 : 0)
+    return () => clearTimeout(timer)
+  }, [fetchFeed, search])
+
+  // Real-time SSE listener + 5s fallback poll
+  useEffect(() => {
+    let es: EventSource | null = null
+    try {
+      es = new EventSource('/api/email/events')
+      es.onopen = () => setLiveConnected(true)
+      es.addEventListener('state', () => {
+        fetchRef.current({ force: true, background: true })
+      })
+      es.addEventListener('status', (ev) => {
+        try {
+          const parsed = JSON.parse((ev as MessageEvent).data)
+          setLiveConnected(Boolean(parsed.connected))
+        } catch {
+          setLiveConnected(false)
+        }
+      })
+      es.onerror = () => setLiveConnected(false)
+    } catch {
+      setLiveConnected(false)
+    }
+
+    const poll = setInterval(() => {
+      fetchRef.current({ background: true })
+    }, 5000)
+
+    return () => {
+      es?.close()
+      clearInterval(poll)
+    }
+  }, [])
+
+  // 1s client countdown tick for 60s OTP expiry
+  useEffect(() => {
+    const tick = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => clearInterval(tick)
+  }, [])
+
+  const copyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedKey(key)
+      setTimeout(() => setCopiedKey(null), 1500)
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
+  const removeRow = async (reg: string) => {
+    await fetch(`/api/email/live-feed?reg=${encodeURIComponent(reg)}`, {
+      method: 'DELETE',
+    })
+    setRows((prev) => prev.filter((r) => r.registrationNo !== reg))
+  }
+
+  const activeOtpCount = rows.filter(
+    (r) => r.otp && r.otpExpiresAt && new Date(r.otpExpiresAt).getTime() > nowMs
+  ).length
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-3xl md:text-4xl font-medium tracking-tight text-foreground">
+            Live OTP Feed
+          </h2>
+          <p className="text-sm text-muted-foreground mt-0.5">
+            Real-time registration numbers, proposal links, and 60-second auto-expiring OTPs
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span
+            className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-medium border ${
+              liveConnected
+                ? 'bg-[#E8F5EE] text-[#1F8A5B] border-[#CBE8D8]'
+                : 'bg-card text-muted-foreground border-border'
+            }`}
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                liveConnected ? 'bg-[#1F8A5B] animate-pulse' : 'bg-muted-foreground'
+              }`}
+            />
+            {liveConnected ? 'SSE Live' : '5s Auto-Sync'}
+          </span>
+
+          <span className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-card border border-border text-xs font-semibold text-foreground">
+            <Zap size={14} className="text-primary" />
+            {activeOtpCount} Active OTP{activeOtpCount === 1 ? '' : 's'}
+          </span>
+
+          <button
+            type="button"
+            onClick={() => fetchFeed({ force: true })}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-primary text-primary-foreground text-xs font-medium hover:opacity-90 transition disabled:opacity-60"
+          >
+            <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} /> Sync Now
+          </button>
+        </div>
+      </header>
+
+      {error && (
+        <div className="rounded-2xl bg-[#FDEDED] border border-[#F6CFCF] px-5 py-3 text-sm text-[#E5484D]">
+          {error}
+        </div>
+      )}
+
+      {/* Search */}
+      <div className="rounded-3xl bg-card p-3.5 border border-border flex items-center gap-3">
+        <div className="relative flex-1 max-w-md">
+          <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filter by Registration No. (e.g. MH14NA9255)..."
+            className="w-full h-9 pl-9 pr-4 rounded-full bg-background border border-border text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+          />
+        </div>
+        {search && (
+          <button
+            type="button"
+            onClick={() => setSearch('')}
+            className="h-9 px-3.5 rounded-full border border-border text-xs text-muted-foreground hover:text-foreground"
+          >
+            Clear
+          </button>
+        )}
+      </div>
+
+      {/* Live Table */}
+      <div className="rounded-3xl bg-card border border-border overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-border bg-muted/30 text-left text-xs font-semibold text-muted-foreground">
+                <th className="py-3.5 px-5">Registration No.</th>
+                <th className="py-3.5 px-5">Proposal Link</th>
+                <th className="py-3.5 px-5">Live OTP (60s)</th>
+                <th className="py-3.5 px-5">Updated</th>
+                <th className="py-3.5 px-5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {loading && rows.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-12 text-center text-muted-foreground">
+                    Syncing live feed...
+                  </td>
+                </tr>
+              ) : rows.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-12 text-center text-muted-foreground">
+                    No registration entries yet. Incoming proposal & OTP emails will appear here automatically.
+                  </td>
+                </tr>
+              ) : (
+                rows.map((row) => {
+                  const expiresAtMs = row.otpExpiresAt ? new Date(row.otpExpiresAt).getTime() : 0
+                  const remainingSec =
+                    row.otp && expiresAtMs > nowMs
+                      ? Math.ceil((expiresAtMs - nowMs) / 1000)
+                      : 0
+                  const activeOtp = remainingSec > 0 ? row.otp : null
+
+                  return (
+                    <tr key={row.id} className="hover:bg-muted/30 transition">
+                      <td className="py-3.5 px-5 whitespace-nowrap">
+                        <span className="inline-flex items-center px-3 py-1 rounded-full bg-accent text-primary font-mono font-bold text-xs">
+                          {row.registrationNo}
+                        </span>
+                        {row.proposalNo && (
+                          <div className="text-[11px] text-muted-foreground mt-1">
+                            Proposal #{row.proposalNo}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3.5 px-5 max-w-[340px]">
+                        {row.link ? (
+                          <div className="flex items-center gap-2">
+                            <a
+                              href={row.link}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-xs text-primary hover:underline truncate inline-flex items-center gap-1 max-w-[260px]"
+                              title={row.link}
+                            >
+                              {row.link}
+                              <ExternalLink size={12} className="shrink-0" />
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => copyText(`link-${row.id}`, row.link!)}
+                              aria-label={`Copy link for ${row.registrationNo}`}
+                              className="p-1.5 rounded-lg hover:bg-accent text-muted-foreground hover:text-foreground shrink-0"
+                            >
+                              {copiedKey === `link-${row.id}` ? (
+                                <Check size={14} className="text-[#1F8A5B]" />
+                              ) : (
+                                <Copy size={14} />
+                              )}
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </td>
+
+                      <td className="py-3.5 px-5 whitespace-nowrap">
+                        {activeOtp ? (
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => copyText(`otp-${row.id}`, activeOtp)}
+                              className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#E8F5EE] border border-[#CBE8D8] text-[#1F8A5B] font-mono font-bold text-sm hover:opacity-90"
+                              title="Click to copy OTP"
+                            >
+                              {activeOtp}
+                              {copiedKey === `otp-${row.id}` ? (
+                                <Check size={13} />
+                              ) : (
+                                <Copy size={13} />
+                              )}
+                            </button>
+                            <span
+                              className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full ${
+                                remainingSec <= 15
+                                  ? 'bg-[#FDEDED] text-[#E5484D]'
+                                  : 'bg-[#FDF4E3] text-[#D98A1C]'
+                              }`}
+                            >
+                              <Clock size={11} />
+                              {remainingSec}s
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">No active OTP</span>
+                        )}
+                      </td>
+
+                      <td className="py-3.5 px-5 whitespace-nowrap text-xs text-muted-foreground">
+                        {new Date(row.updatedAt).toLocaleTimeString()}
+                      </td>
+
+                      <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => removeRow(row.registrationNo)}
+                          aria-label={`Remove ${row.registrationNo}`}
+                          className="p-1.5 rounded-lg hover:bg-[#FDEDED] text-muted-foreground hover:text-[#E5484D] transition"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  )
+}

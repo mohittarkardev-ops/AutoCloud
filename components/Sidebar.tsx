@@ -3,7 +3,7 @@
 import { usePathname } from 'next/navigation'
 import { 
   LayoutDashboard, MonitorSmartphone, PlayCircle, 
-  Settings, Network, ShieldCheck, Layers, Mail 
+  Settings, Network, ShieldCheck, Layers, Mail, Zap 
 } from "lucide-react"
 import Link from "next/link"
 import { cn } from "@/lib/utils"
@@ -15,6 +15,7 @@ const navItems = [
   { name: 'Assign Tasks', href: '/builder', icon: PlayCircle },
   { name: 'Workflows', href: '/workflows', icon: Network },
   { name: 'Email Inbox', href: '/email', icon: Mail },
+  { name: 'Live OTP Feed', href: '/live-feed', icon: Zap },
 ]
 
 // 🎨 UI-only helper: one consistent nav-item look (design.md §5.2)
