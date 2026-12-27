@@ -227,6 +227,7 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
     }
 
     const poll = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
       fetchRef.current({ background: true })
     }, 20000)
 
@@ -815,7 +816,7 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
           {total > 0 && (
             <div className="flex items-center justify-between px-4 py-2.5 border-t border-border bg-muted/20 text-xs text-muted-foreground shrink-0">
               <span>
-                {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total.toLocaleString()}
+                {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total.toLocaleString()} (Pg {page}/{Math.max(1, Math.ceil(total / pageSize))})
               </span>
               <div className="flex items-center gap-1.5">
                 <select
@@ -833,6 +834,14 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
                 <button
                   type="button"
                   disabled={page <= 1 || loading}
+                  onClick={() => setPage(1)}
+                  className="h-7 px-2 rounded-full border border-border bg-card text-foreground disabled:opacity-40 hover:bg-accent"
+                >
+                  «
+                </button>
+                <button
+                  type="button"
+                  disabled={page <= 1 || loading}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
                   className="h-7 px-2.5 rounded-full border border-border bg-card text-foreground disabled:opacity-40 hover:bg-accent"
                 >
@@ -845,6 +854,14 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
                   className="h-7 px-2.5 rounded-full border border-border bg-card text-foreground disabled:opacity-40 hover:bg-accent"
                 >
                   Next
+                </button>
+                <button
+                  type="button"
+                  disabled={page * pageSize >= total || loading}
+                  onClick={() => setPage(Math.max(1, Math.ceil(total / pageSize)))}
+                  className="h-7 px-2 rounded-full border border-border bg-card text-foreground disabled:opacity-40 hover:bg-accent"
+                >
+                  »
                 </button>
               </div>
             </div>
