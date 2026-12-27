@@ -27,7 +27,11 @@ export async function POST(req: Request) {
   try {
     const body = await req.json()
     if (body.action === 'run_now') {
-      const policy = await getRetentionPolicy()
+      const policy = await saveRetentionPolicy({
+        ...(body.enabled !== undefined ? { enabled: Boolean(body.enabled) } : {}),
+        ...(body.inboxRetentionDays !== undefined ? { inboxRetentionDays: Number(body.inboxRetentionDays) } : {}),
+        ...(body.trashRetentionDays !== undefined ? { trashRetentionDays: Number(body.trashRetentionDays) } : {}),
+      })
       if (!isStalwartConfigured()) {
         return NextResponse.json({
           success: false,

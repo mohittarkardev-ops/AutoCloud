@@ -406,7 +406,7 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
     const res = await fetch('/api/email/retention', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(runNow ? { action: 'run_now' } : retention),
+      body: JSON.stringify(runNow ? { action: 'run_now', ...retention } : retention),
     })
     const data = await res.json()
     if (res.ok && data.success) {

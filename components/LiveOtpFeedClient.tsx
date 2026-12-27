@@ -11,10 +11,24 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react'
-import type { LiveFeedRow } from '@/lib/mail/liveFeed'
+import type { LiveFeedCounts, LiveFeedRow } from '@/lib/mail/liveFeed'
+
+const EMPTY_COUNTS: LiveFeedCounts = {
+  all: 0,
+  otp_active: 0,
+  link_received: 0,
+  otp_used: 0,
+}
+
+type StatusFilter = 'all' | 'otp_active' | 'link_received' | 'otp_used'
 
 export default function LiveOtpFeedClient() {
   const [rows, setRows] = useState<LiveFeedRow[]>([])
+  const [total, setTotal] = useState<number>(0)
+  const [counts, setCounts] = useState<LiveFeedCounts>(EMPTY_COUNTS)
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [page, setPage] = useState<number>(1)
+  const [pageSize, setPageSize] = useState<number>(50)
   const [search, setSearch] = useState<string>('')
   const [loading, setLoading] = useState<boolean>(true)
   const [refreshing, setRefreshing] = useState<boolean>(false)
@@ -23,31 +37,52 @@ export default function LiveOtpFeedClient() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  const reqSeqRef = useRef<number>(0)
+  const abortRef = useRef<AbortController | null>(null)
+
   const fetchFeed = useCallback(
     async (opts?: { force?: boolean; background?: boolean }) => {
+      const seq = ++reqSeqRef.current
+      abortRef.current?.abort()
+      const controller = new AbortController()
+      abortRef.current = controller
+
       if (!opts?.background) setLoading(true)
       if (opts?.force) setRefreshing(true)
       setError(null)
       try {
-        const params = new URLSearchParams()
+        const params = new URLSearchParams({
+          status: statusFilter,
+          page: String(page),
+          limit: String(pageSize),
+        })
         if (search.trim()) params.set('q', search.trim())
         if (opts?.force) params.set('force', 'true')
+
         const res = await fetch(`/api/email/live-feed?${params.toString()}`, {
           cache: 'no-store',
+          signal: controller.signal,
         })
         const data = await res.json()
+        if (seq !== reqSeqRef.current) return
         if (!res.ok || !data.success) {
           throw new Error(data.message || 'Failed to load live OTP feed')
         }
         setRows(data.rows || [])
+        setTotal(Number(data.total ?? 0))
+        if (data.counts) setCounts(data.counts)
       } catch (err) {
+        if ((err as Error)?.name === 'AbortError') return
+        if (seq !== reqSeqRef.current) return
         setError(err instanceof Error ? err.message : 'Failed to load live OTP feed')
       } finally {
-        setLoading(false)
-        setRefreshing(false)
+        if (seq === reqSeqRef.current) {
+          setLoading(false)
+          setRefreshing(false)
+        }
       }
     },
-    [search]
+    [search, statusFilter, page, pageSize]
   )
 
   const fetchRef = useRef(fetchFeed)
@@ -62,7 +97,7 @@ export default function LiveOtpFeedClient() {
     return () => clearTimeout(timer)
   }, [fetchFeed, search])
 
-  // Real-time SSE listener + 5s fallback poll
+  // Real-time SSE listener + 5s fallback poll (pauses when tab is hidden)
   useEffect(() => {
     let es: EventSource | null = null
     try {
@@ -85,6 +120,7 @@ export default function LiveOtpFeedClient() {
     }
 
     const poll = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
       fetchRef.current({ background: true })
     }, 5000)
 
@@ -114,27 +150,36 @@ export default function LiveOtpFeedClient() {
     await fetch(`/api/email/live-feed?reg=${encodeURIComponent(reg)}`, {
       method: 'DELETE',
     })
-    setRows((prev) => prev.filter((r) => r.registrationNo !== reg))
+    fetchFeed({ background: true })
   }
 
-  const activeOtpCount = rows.filter(
-    (r) => r.otp && r.otpExpiresAt && new Date(r.otpExpiresAt).getTime() > nowMs
-  ).length
+  const clearRows = async (mode: 'used' | 'all') => {
+    const msg =
+      mode === 'all'
+        ? 'Clear ALL rows from Live OTP Feed? (Emails remain in Stalwart Inbox)'
+        : 'Clear all completed (OTP Used) rows from Live OTP Feed?'
+    if (!window.confirm(msg)) return
+    await fetch(`/api/email/live-feed?clear=${mode}`, { method: 'DELETE' })
+    setPage(1)
+    await fetchFeed()
+  }
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* Header */}
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-3xl md:text-4xl font-medium tracking-tight text-foreground">
+          <h2 className="text-3xl font-medium tracking-tight text-foreground">
             Live OTP Feed
           </h2>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            Real-time registration numbers, proposal links, and 60-second auto-expiring OTPs
+          <p className="text-xs text-muted-foreground mt-0.5">
+            High-throughput real-time registration numbers, proposal links, and 60s auto-expiring OTPs
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <span
             className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-medium border ${
               liveConnected
@@ -152,8 +197,18 @@ export default function LiveOtpFeedClient() {
 
           <span className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-card border border-border text-xs font-semibold text-foreground">
             <Zap size={14} className="text-primary" />
-            {activeOtpCount} Active OTP{activeOtpCount === 1 ? '' : 's'}
+            {counts.otp_active} Active OTP{counts.otp_active === 1 ? '' : 's'}
           </span>
+
+          {counts.otp_used > 0 && (
+            <button
+              type="button"
+              onClick={() => clearRows('used')}
+              className="h-9 px-3.5 rounded-full bg-card border border-border text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition"
+            >
+              Clear Used ({counts.otp_used})
+            </button>
+          )}
 
           <button
             type="button"
@@ -172,26 +227,71 @@ export default function LiveOtpFeedClient() {
         </div>
       )}
 
-      {/* Search */}
-      <div className="rounded-3xl bg-card p-3.5 border border-border flex items-center gap-3">
-        <div className="relative flex-1 max-w-md">
-          <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter by Registration No. (e.g. MH14NA9255)..."
-            className="w-full h-9 pl-9 pr-4 rounded-full bg-background border border-border text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
-          />
+      {/* Filter Pills + Search Toolbar */}
+      <div className="rounded-3xl bg-card p-3.5 border border-border flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0">
+          {(
+            [
+              { key: 'all', label: 'All', count: counts.all },
+              { key: 'otp_active', label: '● OTP Active', count: counts.otp_active },
+              { key: 'link_received', label: 'Link Received', count: counts.link_received },
+              { key: 'otp_used', label: '✓ OTP Used', count: counts.otp_used },
+            ] as Array<{ key: StatusFilter; label: string; count: number }>
+          ).map((tab) => {
+            const active = statusFilter === tab.key
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => {
+                  setStatusFilter(tab.key)
+                  setPage(1)
+                }}
+                className={`shrink-0 inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-medium border transition ${
+                  active
+                    ? 'bg-primary text-primary-foreground border-primary shadow-sm'
+                    : 'bg-background text-muted-foreground hover:bg-accent hover:text-foreground border-border'
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[11px] ${
+                    active ? 'bg-white/20 text-white' : 'bg-card text-foreground border border-border'
+                  }`}
+                >
+                  {tab.count.toLocaleString()}
+                </span>
+              </button>
+            )
+          })}
         </div>
-        {search && (
-          <button
-            type="button"
-            onClick={() => setSearch('')}
-            className="h-9 px-3.5 rounded-full border border-border text-xs text-muted-foreground hover:text-foreground"
-          >
-            Clear
-          </button>
-        )}
+
+        <div className="flex items-center gap-2 flex-1 lg:max-w-md">
+          <div className="relative flex-1">
+            <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <input
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value)
+                setPage(1)
+              }}
+              placeholder="Search Registration No. or Proposal #..."
+              className="w-full h-9 pl-9 pr-4 rounded-full bg-background border border-border text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+            />
+          </div>
+          {search && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('')
+                setPage(1)
+              }}
+              className="h-9 px-3.5 rounded-full border border-border text-xs text-muted-foreground hover:text-foreground"
+            >
+              Clear
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Live Table */}
@@ -218,7 +318,7 @@ export default function LiveOtpFeedClient() {
               ) : rows.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-12 text-center text-muted-foreground">
-                    No registration entries yet. Incoming proposal & OTP emails will appear here automatically.
+                    No matching entries. Incoming proposal &amp; OTP emails appear here automatically.
                   </td>
                 </tr>
               ) : (
@@ -232,7 +332,7 @@ export default function LiveOtpFeedClient() {
 
                   return (
                     <tr key={row.id} className="hover:bg-muted/30 transition">
-                      <td className="py-3.5 px-5 whitespace-nowrap">
+                      <td className="py-3 px-5 whitespace-nowrap">
                         <span className="inline-flex items-center px-3 py-1 rounded-full bg-accent text-primary font-mono font-bold text-xs">
                           {row.registrationNo}
                         </span>
@@ -243,7 +343,7 @@ export default function LiveOtpFeedClient() {
                         )}
                       </td>
 
-                      <td className="py-3.5 px-5 whitespace-nowrap">
+                      <td className="py-3 px-5 whitespace-nowrap">
                         {row.status === 'otp_used' ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-[#E8F5EE] text-[#1F8A5B] border border-[#CBE8D8]">
                             ✓ OTP Used
@@ -263,7 +363,7 @@ export default function LiveOtpFeedClient() {
                         )}
                       </td>
 
-                      <td className="py-3.5 px-5 max-w-[340px]">
+                      <td className="py-3 px-5 max-w-[340px]">
                         {row.link ? (
                           <div className="flex items-center gap-2">
                             <a
@@ -294,7 +394,7 @@ export default function LiveOtpFeedClient() {
                         )}
                       </td>
 
-                      <td className="py-3.5 px-5 whitespace-nowrap">
+                      <td className="py-3 px-5 whitespace-nowrap">
                         {activeOtp ? (
                           <div className="inline-flex items-center gap-2">
                             <button
@@ -326,11 +426,11 @@ export default function LiveOtpFeedClient() {
                         )}
                       </td>
 
-                      <td className="py-3.5 px-5 whitespace-nowrap text-xs text-muted-foreground">
+                      <td className="py-3 px-5 whitespace-nowrap text-xs text-muted-foreground">
                         {new Date(row.updatedAt).toLocaleTimeString()}
                       </td>
 
-                      <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                      <td className="py-3 px-5 text-right whitespace-nowrap">
                         <button
                           type="button"
                           onClick={() => removeRow(row.registrationNo)}
@@ -347,6 +447,62 @@ export default function LiveOtpFeedClient() {
             </tbody>
           </table>
         </div>
+
+        {/* Pagination Footer */}
+        {total > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-t border-border bg-muted/20 text-xs text-muted-foreground">
+            <span>
+              {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total.toLocaleString()} (Pg {page}/{totalPages})
+            </span>
+            <div className="flex items-center gap-1.5">
+              <select
+                aria-label="Rows per page"
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value))
+                  setPage(1)
+                }}
+                className="h-7 rounded-full border border-border bg-card px-2 text-[11px] text-foreground"
+              >
+                <option value={50}>50 / pg</option>
+                <option value={100}>100 / pg</option>
+                <option value={200}>200 / pg</option>
+              </select>
+              <button
+                type="button"
+                disabled={page <= 1 || loading}
+                onClick={() => setPage(1)}
+                className="h-7 px-2 rounded-full border border-border bg-card text-foreground disabled:opacity-40 hover:bg-accent"
+              >
+                «
+              </button>
+              <button
+                type="button"
+                disabled={page <= 1 || loading}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="h-7 px-2.5 rounded-full border border-border bg-card text-foreground disabled:opacity-40 hover:bg-accent"
+              >
+                Prev
+              </button>
+              <button
+                type="button"
+                disabled={page >= totalPages || loading}
+                onClick={() => setPage((p) => p + 1)}
+                className="h-7 px-2.5 rounded-full border border-border bg-card text-foreground disabled:opacity-40 hover:bg-accent"
+              >
+                Next
+              </button>
+              <button
+                type="button"
+                disabled={page >= totalPages || loading}
+                onClick={() => setPage(totalPages)}
+                className="h-7 px-2 rounded-full border border-border bg-card text-foreground disabled:opacity-40 hover:bg-accent"
+              >
+                »
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )

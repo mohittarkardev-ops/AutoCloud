@@ -354,6 +354,46 @@ export async function queryEmails(
   }
 }
 
+export async function getEmailsBatch(
+  mailbox: MailboxConfig,
+  ids: string[]
+): Promise<Array<{ id: string; subject: string; receivedAt: string; textBody: string; htmlBody: string }>> {
+  if (!ids.length) return []
+  const out: Array<{ id: string; subject: string; receivedAt: string; textBody: string; htmlBody: string }> = []
+
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100)
+    const { methodResponses } = await callJmap(mailbox, [
+      [
+        'Email/get',
+        {
+          ids: chunk,
+          properties: ['id', 'subject', 'receivedAt', 'textBody', 'htmlBody', 'bodyValues'],
+          fetchTextBodyValues: true,
+          fetchHTMLBodyValues: true,
+        },
+        'g1',
+      ],
+    ])
+    const list = (methodResponses.find((r) => r[2] === 'g1')?.[1]?.list as Record<string, unknown>[] | undefined) || []
+    for (const item of list) {
+      const bodyValues = (item.bodyValues as Record<string, { value?: string }> | undefined) || {}
+      const textParts = (item.textBody as Array<{ partId?: string }> | undefined) || []
+      const htmlParts = (item.htmlBody as Array<{ partId?: string }> | undefined) || []
+      const textBody = textParts.map((p) => (p.partId ? bodyValues[p.partId]?.value || '' : '')).join('\n').trim()
+      const htmlBody = htmlParts.map((p) => (p.partId ? bodyValues[p.partId]?.value || '' : '')).join('\n').trim()
+      out.push({
+        id: String(item.id),
+        subject: String(item.subject || '(No Subject)'),
+        receivedAt: String(item.receivedAt || ''),
+        textBody,
+        htmlBody,
+      })
+    }
+  }
+  return out
+}
+
 export async function getEmailById(
   mailbox: MailboxConfig,
   emailId: string

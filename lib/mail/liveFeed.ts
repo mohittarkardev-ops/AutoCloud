@@ -1,6 +1,7 @@
+import type { AnyBulkWriteOperation } from 'mongodb'
 import clientPromise from '@/lib/mongodb'
 import { listMailboxes } from './permissions'
-import { getEmailById, isStalwartConfigured, queryEmails } from './stalwart'
+import { getEmailsBatch, isStalwartConfigured, queryEmails } from './stalwart'
 
 const DB_NAME = 'automation_db'
 const FEED_COLLECTION = 'live_otp_feed'
@@ -24,8 +25,33 @@ export interface LiveFeedRow {
   updatedAt: string
 }
 
+export interface LiveFeedCounts {
+  all: number
+  otp_active: number
+  link_received: number
+  otp_used: number
+}
+
 let lastSyncAt = 0
 let inFlightSync: Promise<void> | null = null
+let indexesEnsured = false
+
+async function ensureIndexes() {
+  if (indexesEnsured) return
+  try {
+    const client = await clientPromise
+    const col = client.db(DB_NAME).collection(FEED_COLLECTION)
+    await Promise.all([
+      col.createIndex({ registrationNo: 1 }, { unique: true }),
+      col.createIndex({ updatedAt: -1 }),
+      col.createIndex({ status: 1, updatedAt: -1 }),
+      col.createIndex({ otpExpiresAt: 1 }),
+    ])
+    indexesEnsured = true
+  } catch {
+    // ignore index race
+  }
+}
 
 function extractRegistrationNo(text: string): string | null {
   const m =
@@ -56,7 +82,6 @@ function extractFormLink(text: string, html: string): string | null {
     return null
   }
 
-  // 1. Prefer the exact <a href="..."> whose visible text contains ilgi.co/ICICIL/
   if (html) {
     const anchorRe = /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
     for (const m of html.matchAll(anchorRe)) {
@@ -71,7 +96,6 @@ function extractFormLink(text: string, html: string): string | null {
     }
   }
 
-  // 2. Fallback to ilgi.co/ICICIL/ or nysa.icicilombard.com only (never generic delivery.icicilombard.com)
   const urls = (combined.match(/https?:\/\/[^\s"'<>)\]]+/gi) || []).map((u) =>
     u.replace(/&amp;/g, '&')
   )
@@ -83,18 +107,18 @@ function extractFormLink(text: string, html: string): string | null {
 }
 
 /**
- * Syncs only newly arrived emails from Stalwart into MongoDB `live_otp_feed`.
- * Debounced (min 1.5s between syncs) so multiple clients/tabs don't overload Stalwart.
+ * High-throughput sync: batches JMAP Email/get (1 call per 100 emails) and MongoDB bulkWrite.
  */
 export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
   if (!isStalwartConfigured()) return
   const now = Date.now()
-  if (!force && now - lastSyncAt < 1500) return
+  if (!force && now - lastSyncAt < 2000) return
   if (inFlightSync) return inFlightSync
 
   inFlightSync = (async () => {
     try {
       lastSyncAt = Date.now()
+      await ensureIndexes()
       const client = await clientPromise
       const db = client.db(DB_NAME)
 
@@ -110,60 +134,75 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
         )
       )
 
-      const newItems = results
-        .flatMap((r) => r.emails)
-        .filter((e) => !seenIds.has(`${e.mailboxId}:${e.id}`))
-        .sort((a, b) => new Date(a.receivedAt).getTime() - new Date(b.receivedAt).getTime())
-
-      if (newItems.length === 0) return
-
-      for (const item of newItems) {
-        const mb = mailboxes.find((m) => m.id === item.mailboxId)
-        if (!mb) continue
-        const detail = await getEmailById(mb, item.id)
-        seenIds.add(`${item.mailboxId}:${item.id}`)
-        if (!detail) continue
-
-        const plain = `${detail.subject}\n${detail.textBody || detail.htmlBody.replace(/<[^>]+>/g, ' ')}`
-        const reg = extractRegistrationNo(plain)
-        if (!reg) continue
-
-        const proposalNo = extractProposalNo(plain)
-        const otp = extractOtp(plain)
-        const link = extractFormLink(detail.textBody, detail.htmlBody)
-        const receivedDate = detail.receivedAt ? new Date(detail.receivedAt) : new Date()
-
-        const setFields: Record<string, unknown> = {
-          registrationNo: reg,
-          subject: detail.subject,
-          updatedAt: new Date(),
-        }
-        if (proposalNo) setFields.proposalNo = proposalNo
-        if (link) {
-          setFields.link = link
-          setFields.linkReceivedAt = receivedDate
-          if (!otp) setFields.status = 'link_received'
-        }
-        if (otp) {
-          const expiresAt = new Date(receivedDate.getTime() + OTP_TTL_MS)
-          if (expiresAt.getTime() > Date.now()) {
-            setFields.otp = otp
-            setFields.otpReceivedAt = receivedDate
-            setFields.otpExpiresAt = expiresAt
-            setFields.otpUsedAt = null
-            setFields.status = 'otp_active'
-          }
-        }
-
-        await db.collection(FEED_COLLECTION).updateOne(
-          { registrationNo: reg },
-          { $set: setFields, $setOnInsert: { createdAt: new Date() } },
-          { upsert: true }
-        )
+      // Group unseen email IDs by mailbox so each mailbox fetches in a single batch Email/get
+      const byMailbox = new Map<string, string[]>()
+      for (const item of results.flatMap((r) => r.emails)) {
+        const key = `${item.mailboxId}:${item.id}`
+        if (seenIds.has(key)) continue
+        const list = byMailbox.get(item.mailboxId) || []
+        list.push(item.id)
+        byMailbox.set(item.mailboxId, list)
       }
 
-      // Keep the most recent 300 seen IDs to avoid unbounded growth
-      const trimmedSeen = Array.from(seenIds).slice(-300)
+      if (byMailbox.size === 0) return
+
+      const bulkOps: AnyBulkWriteOperation[] = []
+
+      for (const [mbId, ids] of byMailbox.entries()) {
+        const mb = mailboxes.find((m) => m.id === mbId)
+        if (!mb) continue
+        const details = await getEmailsBatch(mb, ids)
+        // Sort oldest -> newest so newer OTP/link overwrites older ones in bulkWrite
+        details.sort((a, b) => new Date(a.receivedAt).getTime() - new Date(b.receivedAt).getTime())
+
+        for (const detail of details) {
+          seenIds.add(`${mbId}:${detail.id}`)
+          const plain = `${detail.subject}\n${detail.textBody || detail.htmlBody.replace(/<[^>]+>/g, ' ')}`
+          const reg = extractRegistrationNo(plain)
+          if (!reg) continue
+
+          const proposalNo = extractProposalNo(plain)
+          const otp = extractOtp(plain)
+          const link = extractFormLink(detail.textBody, detail.htmlBody)
+          const receivedDate = detail.receivedAt ? new Date(detail.receivedAt) : new Date()
+
+          const setFields: Record<string, unknown> = {
+            registrationNo: reg,
+            subject: detail.subject,
+            updatedAt: new Date(),
+          }
+          if (proposalNo) setFields.proposalNo = proposalNo
+          if (link) {
+            setFields.link = link
+            setFields.linkReceivedAt = receivedDate
+            if (!otp) setFields.status = 'link_received'
+          }
+          if (otp) {
+            const expiresAt = new Date(receivedDate.getTime() + OTP_TTL_MS)
+            if (expiresAt.getTime() > Date.now()) {
+              setFields.otp = otp
+              setFields.otpReceivedAt = receivedDate
+              setFields.otpExpiresAt = expiresAt
+              setFields.otpUsedAt = null
+              setFields.status = 'otp_active'
+            }
+          }
+
+          bulkOps.push({
+            updateOne: {
+              filter: { registrationNo: reg },
+              update: { $set: setFields, $setOnInsert: { createdAt: new Date() } },
+              upsert: true,
+            },
+          })
+        }
+      }
+
+      if (bulkOps.length > 0) {
+        await db.collection(FEED_COLLECTION).bulkWrite(bulkOps, { ordered: false })
+      }
+
+      const trimmedSeen = Array.from(seenIds).slice(-500)
       await db.collection(META_COLLECTION).updateOne(
         { key: 'live_feed_sync_v3' },
         { $set: { key: 'live_feed_sync_v3', seenIds: trimmedSeen, updatedAt: new Date() } },
@@ -177,16 +216,33 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
   return inFlightSync
 }
 
-/**
- * Clears any expired OTPs (>60s old) and returns the live feed sorted by most recent update.
- */
-export async function getLiveFeedRows(search?: string): Promise<LiveFeedRow[]> {
+export async function getLiveFeedRows(
+  search?: string,
+  opts?: { status?: string; page?: number; limit?: number }
+): Promise<LiveFeedRow[]> {
+  const { rows } = await getLiveFeedPage({
+    search,
+    status: opts?.status,
+    page: opts?.page ?? 1,
+    limit: opts?.limit ?? 100,
+  })
+  return rows
+}
+
+export async function getLiveFeedPage(params: {
+  search?: string
+  status?: string
+  page?: number
+  limit?: number
+}): Promise<{ rows: LiveFeedRow[]; total: number; counts: LiveFeedCounts }> {
+  await ensureIndexes()
   const client = await clientPromise
   const db = client.db(DB_NAME)
+  const col = db.collection(FEED_COLLECTION)
   const now = new Date()
 
   // Expire OTPs whose 60-second window has elapsed
-  await db.collection(FEED_COLLECTION).updateMany(
+  await col.updateMany(
     { otpExpiresAt: { $lte: now }, otp: { $ne: null } },
     [
       {
@@ -194,27 +250,48 @@ export async function getLiveFeedRows(search?: string): Promise<LiveFeedRow[]> {
           otp: null,
           otpExpiresAt: null,
           status: {
-            $cond: [{ $eq: ['$status', 'otp_used'] }, 'otp_used', { $cond: [{ $ifNull: ['$link', false] }, 'link_received', 'expired'] }],
+            $cond: [
+              { $eq: ['$status', 'otp_used'] },
+              'otp_used',
+              { $cond: [{ $ifNull: ['$link', false] }, 'link_received', 'expired'] },
+            ],
           },
         },
       },
     ]
   )
 
-  const filter: Record<string, unknown> = {}
-  if (search?.trim()) {
-    filter.registrationNo = { $regex: search.trim().toUpperCase(), $options: 'i' }
+  const baseFilter: Record<string, unknown> = {}
+  if (params.search?.trim()) {
+    const q = params.search.trim()
+    baseFilter.$or = [
+      { registrationNo: { $regex: q.toUpperCase(), $options: 'i' } },
+      { proposalNo: { $regex: q, $options: 'i' } },
+    ]
   }
 
-  const docs = await db
-    .collection(FEED_COLLECTION)
-    .find(filter)
-    .sort({ updatedAt: -1 })
-    .limit(100)
-    .toArray()
+  const queryFilter: Record<string, unknown> = { ...baseFilter }
+  if (params.status && params.status !== 'all') {
+    queryFilter.status = params.status
+  }
 
-  return docs.map((d) => {
-    const hasActiveOtp = Boolean(d.otp && d.otpExpiresAt && new Date(d.otpExpiresAt).getTime() > now.getTime())
+  const page = Math.max(1, params.page ?? 1)
+  const limit = Math.min(200, Math.max(10, params.limit ?? 50))
+  const skip = (page - 1) * limit
+
+  const [docs, total, allCount, activeCount, linkCount, usedCount] = await Promise.all([
+    col.find(queryFilter).sort({ updatedAt: -1 }).skip(skip).limit(limit).toArray(),
+    col.countDocuments(queryFilter),
+    col.countDocuments(baseFilter),
+    col.countDocuments({ ...baseFilter, status: 'otp_active' }),
+    col.countDocuments({ ...baseFilter, status: 'link_received' }),
+    col.countDocuments({ ...baseFilter, status: 'otp_used' }),
+  ])
+
+  const rows: LiveFeedRow[] = docs.map((d) => {
+    const hasActiveOtp = Boolean(
+      d.otp && d.otpExpiresAt && new Date(d.otpExpiresAt).getTime() > now.getTime()
+    )
     let status: LiveFeedStatus = (d.status as LiveFeedStatus) || 'link_received'
     if (d.status === 'otp_used') status = 'otp_used'
     else if (hasActiveOtp) status = 'otp_active'
@@ -236,6 +313,17 @@ export async function getLiveFeedRows(search?: string): Promise<LiveFeedRow[]> {
       updatedAt: d.updatedAt ? new Date(d.updatedAt).toISOString() : new Date().toISOString(),
     }
   })
+
+  return {
+    rows,
+    total,
+    counts: {
+      all: allCount,
+      otp_active: activeCount,
+      link_received: linkCount,
+      otp_used: usedCount,
+    },
+  }
 }
 
 export async function ingestWebhookEmail(input: {
@@ -276,6 +364,7 @@ export async function ingestWebhookEmail(input: {
     setFields.status = 'otp_active'
   }
 
+  await ensureIndexes()
   const client = await clientPromise
   const db = client.db(DB_NAME)
   await db.collection(FEED_COLLECTION).updateOne(
@@ -304,4 +393,12 @@ export async function deleteLiveFeedRow(registrationNo: string): Promise<boolean
     registrationNo: registrationNo.trim().toUpperCase(),
   })
   return res.deletedCount > 0
+}
+
+export async function clearLiveFeedRows(mode: 'used' | 'all'): Promise<number> {
+  const client = await clientPromise
+  const db = client.db(DB_NAME)
+  const filter = mode === 'used' ? { status: 'otp_used' } : {}
+  const res = await db.collection(FEED_COLLECTION).deleteMany(filter)
+  return res.deletedCount
 }
