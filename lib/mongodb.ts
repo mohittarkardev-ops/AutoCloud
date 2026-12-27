@@ -1,3 +1,4 @@
+import dns from 'dns';
 import { MongoClient } from 'mongodb';
 
 if (!process.env.MONGODB_URI) {
@@ -6,29 +7,74 @@ if (!process.env.MONGODB_URI) {
 
 const uri = process.env.MONGODB_URI;
 
-// 🔴 THE FIX: Connection Pooling Options (Speed Limits)
 const options = {
-  maxPoolSize: 50, // Maximum 50 connections banenge (Atlas Free Tier ki limit 500 hai, so this is very safe)
-  minPoolSize: 10, // 10 connections hamesha "Warm" (Ready) rahenge instant ping ke liye
-  serverSelectionTimeoutMS: 5000, // Agar DB busy hai, to hang hone ki jagah 5 second mein turant fail hoga
+  maxPoolSize: 50,
+  minPoolSize: 10,
+  serverSelectionTimeoutMS: 5000,
 };
 
-let client: MongoClient;
+/**
+ * On Windows, Node's default c-ares resolver can refuse `querySrv` (`ECONNREFUSED`)
+ * and `dns.setServers()` throws if Next.js has another DNS lookup in flight.
+ * An isolated `dns.promises.Resolver` avoids that conflict and resolves Atlas SRV + TXT records.
+ */
+async function resolveSrvUriWithPublicDns(srvUri: string): Promise<string> {
+  const parsed = new URL(srvUri);
+  const resolver = new dns.promises.Resolver();
+  resolver.setServers(['8.8.8.8', '1.1.1.1']);
+
+  const [srvRecords, txtRecords] = await Promise.all([
+    resolver.resolveSrv(`_mongodb._tcp.${parsed.hostname}`),
+    resolver.resolveTxt(parsed.hostname).catch(() => [] as string[][]),
+  ]);
+
+  const hosts = srvRecords.map((r) => `${r.name}:${r.port}`).join(',');
+  const params = new URLSearchParams(parsed.searchParams);
+  for (const chunks of txtRecords) {
+    const txtParams = new URLSearchParams(chunks.join(''));
+    txtParams.forEach((v, k) => {
+      if (!params.has(k)) params.set(k, v);
+    });
+  }
+  if (!params.has('tls') && !params.has('ssl')) {
+    params.set('tls', 'true');
+  }
+
+  const auth = parsed.username
+    ? `${encodeURIComponent(decodeURIComponent(parsed.username))}:${encodeURIComponent(decodeURIComponent(parsed.password))}@`
+    : '';
+  const dbPath = parsed.pathname || '/';
+  return `mongodb://${auth}${hosts}${dbPath}?${params.toString()}`;
+}
+
+async function connectWithFallback(): Promise<MongoClient> {
+  try {
+    const c = new MongoClient(uri, options);
+    return await c.connect();
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (uri.startsWith('mongodb+srv://') && (msg.includes('querySrv') || msg.includes('ECONNREFUSED'))) {
+      const directUri = await resolveSrvUriWithPublicDns(uri);
+      const fallbackClient = new MongoClient(directUri, options);
+      return await fallbackClient.connect();
+    }
+    throw err;
+  }
+}
+
 let clientPromise: Promise<MongoClient>;
 
 if (process.env.NODE_ENV === 'development') {
-  let globalWithMongo = global as typeof globalThis & {
+  const globalWithMongo = global as typeof globalThis & {
     _mongoClientPromise?: Promise<MongoClient>;
   };
 
   if (!globalWithMongo._mongoClientPromise) {
-    client = new MongoClient(uri, options);
-    globalWithMongo._mongoClientPromise = client.connect();
+    globalWithMongo._mongoClientPromise = connectWithFallback();
   }
   clientPromise = globalWithMongo._mongoClientPromise;
 } else {
-  client = new MongoClient(uri, options);
-  clientPromise = client.connect();
+  clientPromise = connectWithFallback();
 }
 
 export default clientPromise;

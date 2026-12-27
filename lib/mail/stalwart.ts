@@ -1,0 +1,495 @@
+import { plainTextToHtml, sanitizeEmailHtml } from './messages'
+import type {
+  BulkEmailAction,
+  EmailDetail,
+  EmailParticipant,
+  EmailSummary,
+  FolderCounts,
+  MailboxConfig,
+  MailFolderRole,
+  SearchFilters,
+} from './types'
+
+const JMAP_CORE = 'urn:ietf:params:jmap:core'
+const JMAP_MAIL = 'urn:ietf:params:jmap:mail'
+
+interface JmapSession {
+  apiUrl: string
+  eventSourceUrl?: string
+  primaryAccounts: Record<string, string>
+  fetchedAt: number
+}
+
+interface JmapMailbox {
+  id: string
+  name: string
+  role: string | null
+  totalEmails: number
+  unreadEmails: number
+}
+
+const sessionCache = new Map<string, JmapSession>()
+const mailboxCache = new Map<string, { list: JmapMailbox[]; fetchedAt: number }>()
+const SESSION_TTL_MS = 5 * 60 * 1000
+const MAILBOX_TTL_MS = 60 * 1000
+
+export function getStalwartBaseUrl(): string {
+  return (process.env.STALWART_URL || '').trim().replace(/\/+$/, '')
+}
+
+export function isStalwartConfigured(): boolean {
+  return Boolean(getStalwartBaseUrl())
+}
+
+function buildAuthHeader(mailbox?: MailboxConfig | null): string {
+  const token = (process.env.STALWART_TOKEN || '').trim()
+  if (token && !mailbox?.stalwartPassword) {
+    return `Bearer ${token}`
+  }
+  const user = (mailbox?.stalwartUsername || process.env.STALWART_USER || '').trim()
+  const pass = (mailbox?.stalwartPassword || process.env.STALWART_PASS || '').trim()
+  if (!user || !pass) {
+    throw new Error(
+      'Stalwart credentials not configured. Set STALWART_USER / STALWART_PASS (or per-mailbox credentials).'
+    )
+  }
+  return `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`
+}
+
+async function fetchJmapSession(mailbox?: MailboxConfig | null): Promise<JmapSession> {
+  const baseUrl = getStalwartBaseUrl()
+  if (!baseUrl) {
+    throw new Error('STALWART_URL is not configured in environment variables.')
+  }
+
+  const cacheKey = mailbox?.id || '__default__'
+  const cached = sessionCache.get(cacheKey)
+  if (cached && Date.now() - cached.fetchedAt < SESSION_TTL_MS) {
+    return cached
+  }
+
+  const authHeader = buildAuthHeader(mailbox)
+  let res = await fetch(`${baseUrl}/.well-known/jmap`, {
+    method: 'GET',
+    headers: {
+      Authorization: authHeader,
+      Accept: 'application/json',
+    },
+    redirect: 'manual',
+    cache: 'no-store',
+  })
+
+  // Stalwart returns 307 -> /jmap/session; follow manually so Authorization is preserved
+  if (res.status >= 300 && res.status < 400) {
+    const location = res.headers.get('location')
+    if (location) {
+      const targetUrl = location.startsWith('http') ? location : `${baseUrl}${location}`
+      res = await fetch(targetUrl, {
+        method: 'GET',
+        headers: {
+          Authorization: authHeader,
+          Accept: 'application/json',
+        },
+        cache: 'no-store',
+      })
+    }
+  }
+
+  if (!res.ok) {
+    throw new Error(`Stalwart JMAP session failed (${res.status} ${res.statusText})`)
+  }
+
+  const data = await res.json()
+  const session: JmapSession = {
+    apiUrl: data.apiUrl || `${baseUrl}/jmap`,
+    eventSourceUrl: data.eventSourceUrl,
+    primaryAccounts: data.primaryAccounts || {},
+    fetchedAt: Date.now(),
+  }
+  sessionCache.set(cacheKey, session)
+  return session
+}
+
+async function callJmap(
+  mailbox: MailboxConfig | null | undefined,
+  methodCalls: unknown[][]
+): Promise<{ session: JmapSession; accountId: string; methodResponses: [string, Record<string, unknown>, string][] }> {
+  const session = await fetchJmapSession(mailbox)
+  const accountId = session.primaryAccounts[JMAP_MAIL] || session.primaryAccounts[JMAP_CORE]
+  if (!accountId) {
+    throw new Error('Stalwart JMAP session did not return a mail accountId.')
+  }
+
+  const res = await fetch(session.apiUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: buildAuthHeader(mailbox),
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      using: [JMAP_CORE, JMAP_MAIL],
+      methodCalls: methodCalls.map((call) => {
+        const [name, args, id] = call as [string, Record<string, unknown>, string]
+        return [name, { accountId, ...args }, id]
+      }),
+    }),
+    cache: 'no-store',
+  })
+
+  if (!res.ok) {
+    throw new Error(`Stalwart JMAP request failed (${res.status} ${res.statusText})`)
+  }
+
+  const payload = await res.json()
+  return {
+    session,
+    accountId,
+    methodResponses: payload.methodResponses || [],
+  }
+}
+
+async function getJmapMailboxes(mailbox?: MailboxConfig | null, forceRefresh = false): Promise<JmapMailbox[]> {
+  const cacheKey = mailbox?.id || '__default__'
+  const cached = mailboxCache.get(cacheKey)
+  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < MAILBOX_TTL_MS) {
+    return cached.list
+  }
+
+  const { methodResponses } = await callJmap(mailbox, [
+    ['Mailbox/get', { properties: ['id', 'name', 'role', 'totalEmails', 'unreadEmails'] }, 'mb'],
+  ])
+  const resp = methodResponses.find((r) => r[2] === 'mb')
+  const list = (resp?.[1]?.list as JmapMailbox[] | undefined) || []
+  mailboxCache.set(cacheKey, { list, fetchedAt: Date.now() })
+  return list
+}
+
+function findMailboxByRole(mailboxes: JmapMailbox[], role: 'inbox' | 'archive' | 'trash'): JmapMailbox | undefined {
+  const byRole = mailboxes.find((m) => (m.role || '').toLowerCase() === role)
+  if (byRole) return byRole
+  return mailboxes.find((m) => m.name.toLowerCase() === role)
+}
+
+function resolveFolderFromIds(
+  mailboxIds: Record<string, boolean> | undefined,
+  jmapMailboxes: JmapMailbox[],
+  isStarred: boolean
+): MailFolderRole {
+  if (mailboxIds) {
+    const trash = findMailboxByRole(jmapMailboxes, 'trash')
+    if (trash && mailboxIds[trash.id]) return 'trash'
+    const archive = findMailboxByRole(jmapMailboxes, 'archive')
+    if (archive && mailboxIds[archive.id]) return 'archive'
+  }
+  if (isStarred) return 'starred'
+  return 'inbox'
+}
+
+function mapParticipants(raw: unknown): EmailParticipant[] {
+  if (!Array.isArray(raw)) return []
+  return raw.map((p) => ({
+    name: String((p as Record<string, unknown>)?.name || ''),
+    email: String((p as Record<string, unknown>)?.email || ''),
+  }))
+}
+
+function buildCountsFromResponses(
+  jmapMailboxes: JmapMailbox[],
+  starredTotal: number,
+  starredUnread: number
+): FolderCounts {
+  const inbox = findMailboxByRole(jmapMailboxes, 'inbox')
+  const archive = findMailboxByRole(jmapMailboxes, 'archive')
+  const trash = findMailboxByRole(jmapMailboxes, 'trash')
+  return {
+    inbox: { total: inbox?.totalEmails || 0, unread: inbox?.unreadEmails || 0 },
+    starred: { total: starredTotal, unread: starredUnread },
+    archive: { total: archive?.totalEmails || 0, unread: archive?.unreadEmails || 0 },
+    trash: { total: trash?.totalEmails || 0, unread: trash?.unreadEmails || 0 },
+  }
+}
+
+export async function queryEmails(
+  mailbox: MailboxConfig,
+  filters: SearchFilters & { includeCounts?: boolean }
+): Promise<{ emails: EmailSummary[]; total: number; counts: FolderCounts }> {
+  // Use cached mailbox IDs so we don't pay an extra roundtrip before querying;
+  // Mailbox/get is ALSO included inside the single batch call below when includeCounts is true.
+  let jmapMailboxes = await getJmapMailboxes(mailbox)
+  const folder = filters.folder || 'inbox'
+  const jmapFilter: Record<string, unknown> = {}
+
+  if (folder === 'starred') {
+    jmapFilter.hasKeyword = '$flagged'
+  } else {
+    const targetBox = findMailboxByRole(jmapMailboxes, folder)
+    if (targetBox) {
+      jmapFilter.inMailbox = targetBox.id
+    }
+  }
+
+  if (filters.q) jmapFilter.text = filters.q.trim()
+  if (filters.from) jmapFilter.from = filters.from.trim()
+  if (filters.subject) jmapFilter.subject = filters.subject.trim()
+  if (filters.dateFrom) {
+    jmapFilter.after = new Date(`${filters.dateFrom}T00:00:00.000Z`).toISOString()
+  }
+  if (filters.dateTo) {
+    jmapFilter.before = new Date(`${filters.dateTo}T23:59:59.999Z`).toISOString()
+  }
+
+  const limit = Math.min(100, Math.max(1, filters.limit ?? 30))
+  const position = Math.max(0, filters.offset ?? 0)
+  const includeCounts = filters.includeCounts !== false
+
+  const batchCalls: unknown[][] = [
+    [
+      'Email/query',
+      {
+        filter: jmapFilter,
+        sort: [{ property: 'receivedAt', isAscending: false }],
+        position,
+        limit,
+        calculateTotal: true,
+      },
+      'q1',
+    ],
+    [
+      'Email/get',
+      {
+        '#ids': { resultOf: 'q1', name: 'Email/query', path: '/ids' },
+        properties: [
+          'id',
+          'threadId',
+          'subject',
+          'from',
+          'to',
+          'receivedAt',
+          'preview',
+          'keywords',
+          'mailboxIds',
+        ],
+      },
+      'g1',
+    ],
+  ]
+
+  if (includeCounts) {
+    batchCalls.push(
+      ['Mailbox/get', { properties: ['id', 'name', 'role', 'totalEmails', 'unreadEmails'] }, 'mb'],
+      ['Email/query', { filter: { hasKeyword: '$flagged' }, limit: 0, calculateTotal: true }, 'starredTotal'],
+      ['Email/query', { filter: { hasKeyword: '$flagged', notKeyword: '$seen' }, limit: 0, calculateTotal: true }, 'starredUnread']
+    )
+  }
+
+  // Single HTTP roundtrip to Stalwart!
+  const { methodResponses } = await callJmap(mailbox, batchCalls)
+
+  const queryResp = methodResponses.find((r) => r[2] === 'q1')?.[1] || {}
+  const getResp = methodResponses.find((r) => r[2] === 'g1')?.[1] || {}
+  const rawList = (getResp.list as Record<string, unknown>[] | undefined) || []
+
+  if (includeCounts) {
+    const freshBoxes = methodResponses.find((r) => r[2] === 'mb')?.[1]?.list as JmapMailbox[] | undefined
+    if (freshBoxes) {
+      jmapMailboxes = freshBoxes
+      mailboxCache.set(mailbox.id || '__default__', { list: freshBoxes, fetchedAt: Date.now() })
+    }
+  }
+
+  const emails: EmailSummary[] = rawList.map((item) => {
+    const keywords = (item.keywords as Record<string, boolean> | undefined) || {}
+    const isRead = Boolean(keywords['$seen'])
+    const isStarred = Boolean(keywords['$flagged'])
+    const mbIds = (item.mailboxIds as Record<string, boolean> | undefined) || {}
+    return {
+      id: String(item.id),
+      mailboxId: mailbox.id,
+      mailboxAddress: mailbox.address,
+      threadId: item.threadId ? String(item.threadId) : undefined,
+      subject: String(item.subject || '(No Subject)'),
+      from: mapParticipants(item.from),
+      to: mapParticipants(item.to),
+      receivedAt: String(item.receivedAt || ''),
+      preview: String(item.preview || ''),
+      isRead,
+      isStarred,
+      folder: resolveFolderFromIds(mbIds, jmapMailboxes, isStarred),
+    }
+  })
+
+  const starredTotal = Number(methodResponses.find((r) => r[2] === 'starredTotal')?.[1]?.total || 0)
+  const starredUnread = Number(methodResponses.find((r) => r[2] === 'starredUnread')?.[1]?.total || 0)
+  const counts = buildCountsFromResponses(jmapMailboxes, starredTotal, starredUnread)
+
+  return {
+    emails,
+    total: Number(queryResp.total ?? emails.length),
+    counts,
+  }
+}
+
+export async function getEmailById(
+  mailbox: MailboxConfig,
+  emailId: string
+): Promise<EmailDetail | null> {
+  const jmapMailboxes = await getJmapMailboxes(mailbox)
+  const { methodResponses } = await callJmap(mailbox, [
+    [
+      'Email/get',
+      {
+        ids: [emailId],
+        properties: [
+          'id',
+          'threadId',
+          'subject',
+          'from',
+          'to',
+          'cc',
+          'receivedAt',
+          'preview',
+          'keywords',
+          'mailboxIds',
+          'size',
+          'textBody',
+          'htmlBody',
+          'bodyValues',
+        ],
+        fetchTextBodyValues: true,
+        fetchHTMLBodyValues: true,
+      },
+      'g1',
+    ],
+  ])
+
+  const list = (methodResponses.find((r) => r[2] === 'g1')?.[1]?.list as Record<string, unknown>[] | undefined) || []
+  const item = list[0]
+  if (!item) return null
+
+  const keywords = (item.keywords as Record<string, boolean> | undefined) || {}
+  const isRead = Boolean(keywords['$seen'])
+  const isStarred = Boolean(keywords['$flagged'])
+  const mbIds = (item.mailboxIds as Record<string, boolean> | undefined) || {}
+  const bodyValues = (item.bodyValues as Record<string, { value?: string }> | undefined) || {}
+
+  const textParts = (item.textBody as Array<{ partId?: string }> | undefined) || []
+  const htmlParts = (item.htmlBody as Array<{ partId?: string }> | undefined) || []
+
+  const textBody = textParts
+    .map((p) => (p.partId ? bodyValues[p.partId]?.value || '' : ''))
+    .join('\n')
+    .trim()
+
+  const htmlBody = htmlParts
+    .map((p) => (p.partId ? bodyValues[p.partId]?.value || '' : ''))
+    .join('\n')
+    .trim()
+
+  const sanitizedHtml = htmlBody ? sanitizeEmailHtml(htmlBody) : plainTextToHtml(textBody)
+
+  return {
+    id: String(item.id),
+    mailboxId: mailbox.id,
+    mailboxAddress: mailbox.address,
+    threadId: item.threadId ? String(item.threadId) : undefined,
+    subject: String(item.subject || '(No Subject)'),
+    from: mapParticipants(item.from),
+    to: mapParticipants(item.to),
+    cc: mapParticipants(item.cc),
+    receivedAt: String(item.receivedAt || ''),
+    preview: String(item.preview || ''),
+    isRead,
+    isStarred,
+    folder: resolveFolderFromIds(mbIds, jmapMailboxes, isStarred),
+    textBody,
+    htmlBody,
+    sanitizedHtml,
+    size: Number(item.size || 0),
+  }
+}
+
+export async function updateEmails(
+  mailbox: MailboxConfig,
+  ids: string[],
+  action: BulkEmailAction
+): Promise<void> {
+  if (!ids.length) return
+
+  if (action === 'destroy') {
+    await callJmap(mailbox, [['Email/set', { destroy: ids }, 's1']])
+    return
+  }
+
+  const jmapMailboxes = (action === 'trash' || action === 'archive' || action === 'inbox')
+    ? await getJmapMailboxes(mailbox)
+    : []
+  const update: Record<string, Record<string, unknown>> = {}
+
+  for (const id of ids) {
+    if (action === 'markRead') {
+      update[id] = { 'keywords/$seen': true }
+    } else if (action === 'markUnread') {
+      update[id] = { 'keywords/$seen': null }
+    } else if (action === 'star') {
+      update[id] = { 'keywords/$flagged': true }
+    } else if (action === 'unstar') {
+      update[id] = { 'keywords/$flagged': null }
+    } else if (action === 'trash' || action === 'archive' || action === 'inbox') {
+      const targetBox = findMailboxByRole(jmapMailboxes, action)
+      if (!targetBox) {
+        throw new Error(`Mailbox folder '${action}' not found in Stalwart`)
+      }
+      update[id] = { mailboxIds: { [targetBox.id]: true } }
+    }
+  }
+
+  await callJmap(mailbox, [['Email/set', { update }, 's1']])
+}
+
+export async function purgeOlderThan(
+  mailbox: MailboxConfig,
+  days: number,
+  role: 'inbox' | 'trash'
+): Promise<number> {
+  const jmapMailboxes = await getJmapMailboxes(mailbox)
+  const targetBox = findMailboxByRole(jmapMailboxes, role)
+  if (!targetBox) return 0
+
+  const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()
+  const { methodResponses } = await callJmap(mailbox, [
+    [
+      'Email/query',
+      {
+        filter: { inMailbox: targetBox.id, before: cutoff },
+        limit: 500,
+      },
+      'q1',
+    ],
+  ])
+
+  const ids = (methodResponses.find((r) => r[2] === 'q1')?.[1]?.ids as string[] | undefined) || []
+  if (!ids.length) return 0
+
+  await callJmap(mailbox, [['Email/set', { destroy: ids }, 's1']])
+  return ids.length
+}
+
+export async function openStalwartEventStream(mailbox?: MailboxConfig | null): Promise<Response> {
+  const session = await fetchJmapSession(mailbox)
+  if (!session.eventSourceUrl) {
+    throw new Error('Stalwart EventSource URL is not available.')
+  }
+  const url = session.eventSourceUrl
+    .replace('{types}', 'Email,Mailbox')
+    .replace('{closeafter}', 'no')
+    .replace('{ping}', '25')
+
+  return fetch(url, {
+    headers: {
+      Authorization: buildAuthHeader(mailbox),
+      Accept: 'text/event-stream',
+    },
+    cache: 'no-store',
+  })
+}

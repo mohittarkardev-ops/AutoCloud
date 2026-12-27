@@ -3,7 +3,7 @@
 import { usePathname } from 'next/navigation'
 import { 
   LayoutDashboard, MonitorSmartphone, PlayCircle, 
-  Settings, Network, ShieldCheck, Layers 
+  Settings, Network, ShieldCheck, Layers, Mail 
 } from "lucide-react"
 import Link from "next/link"
 import { cn } from "@/lib/utils"
@@ -14,6 +14,7 @@ const navItems = [
   { name: 'Device Groups', href: '/groups', icon: Layers }, // 🔴 NAYA: Groups Page Link
   { name: 'Assign Tasks', href: '/builder', icon: PlayCircle },
   { name: 'Workflows', href: '/workflows', icon: Network },
+  { name: 'Email Inbox', href: '/email', icon: Mail },
 ]
 
 // 🎨 UI-only helper: one consistent nav-item look (design.md §5.2)

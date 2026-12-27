@@ -22,7 +22,7 @@ import {
   GitBranch, RefreshCw, Download, Eye, ChevronDown,
   Layers, Monitor, Info, Database, Calculator, UserCheck,
   Shield, Shuffle, AlertTriangle, Variable, SplitSquareHorizontal,
-  Upload, FileText, // 👈 ADD THESE TWO
+  Upload, FileText, Mail,
 } from 'lucide-react';
   import { useRouter, useSearchParams } from 'next/navigation';
   import { saveWorkflow } from '@/app/actions/workflows';
@@ -65,6 +65,12 @@ import {
     variableName?: string;
     variableSource?: 'element_text' | 'element_value' | 'element_attr' | 'url' | 'page_title';
     variableAttr?: string;
+
+    // ── NEW: Fetch Mail / OTP (Stalwart Backend) ──
+    mailQuery?: string;
+    mailExtractMode?: 'otp' | 'link' | 'text';
+    mailLinkContains?: string;
+    mailFreshOnly?: boolean;
 
     // ── NEW: Calculate / Modify Data ──
     calcOperation?: 'date_subtract' | 'date_add' | 'number_add' | 'number_subtract' | 'text_split' | 'text_join' | 'text_replace';
@@ -265,6 +271,7 @@ import {
       case 'SplitSquareHorizontal': return <SplitSquareHorizontal {...p} />;
       case 'Upload':             return <Upload {...p} />;
       case 'FileText':           return <FileText {...p} />;
+      case 'Mail':               return <Mail {...p} />;
       default:                   return <Play {...p} />;
     }
   };
@@ -351,6 +358,8 @@ import {
         // ── NEW NODES ──
         case 'save_variable':
           return cfg.variableName ? `{{${cfg.variableName}}} ← ${cfg.selector || cfg.variableSource || '?'}` : 'No variable name';
+        case 'fetch_mail':
+          return cfg.variableName ? `{{${cfg.variableName}}} ← Mail (${cfg.mailExtractMode || 'otp'}: ${cfg.mailQuery || '?'})` : 'Fetch Mail / OTP';
         case 'calculate':
           return cfg.calcOutputVar
             ? `{{${cfg.calcOutputVar}}} = ${cfg.calcInput || '?'} ${cfg.calcOperation?.replace('_', ' ') || ''} ${cfg.calcOperand || ''}`
@@ -613,6 +622,20 @@ import {
           variable_name:  c.variableName,
           source:         c.variableSource || 'element_value',
           attribute:      c.variableAttr || '',
+        };
+      }
+
+      if (d.nodeType === 'fetch_mail') {
+        extractTokens(c.mailQuery || '');
+        allVars.add(c.variableName || 'otp');
+        return {
+          ...base,
+          query:           c.mailQuery || '',
+          extract_mode:    c.mailExtractMode || 'otp',
+          variable_name:   c.variableName || 'otp',
+          link_contains:   c.mailLinkContains || '',
+          fresh_only:      c.mailFreshOnly !== false,
+          timeout_seconds: Number(c.waitTimeout ?? 30),
         };
       }
 
@@ -1496,6 +1519,87 @@ import {
           )}
 
           {/* ═══════════════════════════════════════════
+              ★ NEW: FETCH MAIL / OTP (STALWART BACKEND)
+          ═══════════════════════════════════════════ */}
+          {d.nodeType === 'fetch_mail' && (
+            <div className="space-y-3">
+              <div className="bg-teal-500/5 border border-teal-500/15 rounded-lg p-3 space-y-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-teal-600 dark:text-teal-400 flex items-center gap-1.5">
+                  <Mail size={11} /> Backend Mail / OTP Lookup
+                </p>
+
+                <Field label="Extract Mode">
+                  <select
+                    className="cp-select"
+                    value={cfg.mailExtractMode || 'otp'}
+                    onChange={e => updateCfg('mailExtractMode', e.target.value as never)}
+                  >
+                    <option value="otp">OTP Code (4–8 digits)</option>
+                    <option value="link">URL / Link inside email</option>
+                    <option value="text">Full email text</option>
+                  </select>
+                </Field>
+
+                <Field label="Search Query" hint="Supports {{Registration}} or keywords like &quot;Use OTP&quot; {{Registration}}">
+                  <input
+                    type="text"
+                    placeholder="{{Registration}}"
+                    value={cfg.mailQuery || ''}
+                    onChange={e => updateCfg('mailQuery', e.target.value)}
+                    className="cp-input font-mono text-[11px]"
+                  />
+                </Field>
+
+                <Field label="Save Into Variable" hint="Use as {{otp}} or {{form_link}} in later steps">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-muted-foreground text-[11px]">{'{{'}</span>
+                    <input
+                      type="text"
+                      placeholder="otp"
+                      value={cfg.variableName || ''}
+                      onChange={e => updateCfg('variableName', e.target.value.replace(/[^a-z0-9_]/gi, '_').toLowerCase())}
+                      className="cp-input flex-1"
+                    />
+                    <span className="text-muted-foreground text-[11px]">{'}}'}</span>
+                  </div>
+                </Field>
+
+                {(cfg.mailExtractMode || 'otp') === 'link' && (
+                  <Field label="Link Must Contain (optional)" hint="e.g. ilgi.co/ICICIL/ or icicilombard">
+                    <input
+                      type="text"
+                      placeholder="ilgi.co/ICICIL/"
+                      value={cfg.mailLinkContains || ''}
+                      onChange={e => updateCfg('mailLinkContains', e.target.value)}
+                      className="cp-input font-mono text-[11px]"
+                    />
+                  </Field>
+                )}
+
+                <Field label="Poll Timeout (seconds)" hint="Waits and retries every 2s until the email arrives">
+                  <input
+                    type="number"
+                    min={2}
+                    max={180}
+                    value={cfg.waitTimeout ?? 30}
+                    onChange={e => updateCfg('waitTimeout', Number(e.target.value))}
+                    className="cp-input"
+                  />
+                </Field>
+
+                <label className="flex items-center gap-2 text-[11px] text-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={cfg.mailFreshOnly !== false}
+                    onChange={e => updateCfg('mailFreshOnly', e.target.checked)}
+                  />
+                  Only match recent emails (last 2 minutes)
+                </label>
+              </div>
+            </div>
+          )}
+
+          {/* ═══════════════════════════════════════════
               ★ NEW: CALCULATE / MODIFY DATA
           ═══════════════════════════════════════════ */}
           {d.nodeType === 'calculate' && (
@@ -2085,6 +2189,12 @@ import {
             conditionOperator: 'is_empty',
             action: rType === 'switch_iframe' ? 'enter' : rType === 'switch_tab' ? 'next' : undefined,
             value: rType === 'press_key' ? 'ENTER' : undefined,
+            ...(rType === 'fetch_mail' ? {
+              mailExtractMode: 'otp',
+              mailFreshOnly: true,
+              waitTimeout: 30,
+              variableName: 'otp',
+            } : {}),
           },
           status: 'idle',
         } as unknown as Record<string, unknown>,
@@ -2268,6 +2378,7 @@ import {
       { icon: Monitor,         label: 'Tab Manager',      nodeType: 'switch_tab',    sub: 'Switch/Close Tabs',  iName: 'Monitor',          category: 'advanced', badge: 'ADV', badgeColor: 'bg-amber-500/10 text-amber-600 dark:text-amber-400' },
       { icon: Keyboard,        label: 'Press Key',        nodeType: 'press_key',     sub: 'ENTER, TAB, etc.',   iName: 'Keyboard',         category: 'advanced', badge: 'ADV', badgeColor: 'bg-amber-500/10 text-amber-600 dark:text-amber-400' },
       { icon: RefreshCw,       label: 'Refresh Page',     nodeType: 'refresh_page',  sub: 'Hard reload browser',iName: 'RefreshCw',        category: 'advanced', badge: 'NEW', badgeColor: 'bg-sky-500/10 text-sky-600 dark:text-sky-400' },
+      { icon: Mail,            label: 'Fetch Mail / OTP', nodeType: 'fetch_mail',    sub: 'Read OTP/Link via API', iName: 'Mail',          category: 'data',     badge: 'NEW', badgeColor: 'bg-teal-500/10 text-teal-600 dark:text-teal-400' },
     ]},
   ];
 

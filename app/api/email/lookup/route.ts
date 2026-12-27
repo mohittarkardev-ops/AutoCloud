@@ -1,0 +1,196 @@
+import { NextResponse } from 'next/server'
+import clientPromise from '@/lib/mongodb'
+import { listMailboxes, requireEmailSession } from '@/lib/mail/permissions'
+import { getEmailById, isStalwartConfigured, queryEmails } from '@/lib/mail/stalwart'
+
+function extractOtp(text: string, customRegex?: string): string | null {
+  if (customRegex) {
+    const re = new RegExp(customRegex, 'i')
+    const m = text.match(re)
+    return m?.[1] || m?.[0] || null
+  }
+  const m =
+    text.match(/Use OTP\s+(\d{4,8})/i) ||
+    text.match(/(\d{4,8})\s*[\r\n]+\s*Valid for/i) ||
+    text.match(/(?:OTP|One[- ]Time Password|verification code)[^0-9]{0,40}(\d{4,8})/i) ||
+    text.match(/\b(\d{4,6})\b/)
+  return m?.[1] || null
+}
+
+function extractLink(text: string, html: string, linkContains?: string, customRegex?: string): string | null {
+  const combined = `${html}\n${text}`
+  if (customRegex) {
+    const m = combined.match(new RegExp(customRegex, 'i'))
+    return m?.[1] || m?.[0] || null
+  }
+  const urls = combined.match(/https?:\/\/[^\s"'<>)\]]+/gi) || []
+  if (linkContains) {
+    const needle = linkContains.toLowerCase()
+    const match = urls.find((u) => u.toLowerCase().includes(needle))
+    if (match) return match
+  }
+  // Prefer non-tracking / non-static asset links
+  const preferred = urls.find(
+    (u) => !/\.(png|jpg|jpeg|gif|svg|css|js|woff2?)(\?|$)/i.test(u) && !u.includes('w3.org')
+  )
+  return preferred || urls[0] || null
+}
+
+async function authorizeRequest(req: Request, body?: Record<string, unknown>): Promise<boolean> {
+  const authErr = await requireEmailSession()
+  if (!authErr) return true
+
+  const hardwareId = String(
+    body?.hardwareId || req.headers.get('x-hardware-id') || ''
+  ).trim()
+  if (!hardwareId) return false
+
+  try {
+    const client = await clientPromise
+    const db = client.db('automation_db')
+    const device = await db.collection('devices').findOne({
+      hardwareId,
+      status: 'approved',
+    })
+    return Boolean(device)
+  } catch {
+    return false
+  }
+}
+
+async function handleLookup(req: Request, params: {
+  query: string
+  extract: 'otp' | 'link' | 'text'
+  mailboxId?: string
+  linkContains?: string
+  regex?: string
+  after?: string
+}) {
+  if (!isStalwartConfigured()) {
+    return NextResponse.json(
+      { success: false, message: 'Stalwart is not configured' },
+      { status: 503 }
+    )
+  }
+
+  const mailboxes = (await listMailboxes()).filter((m) => m.active)
+  const selected =
+    params.mailboxId && params.mailboxId !== 'all'
+      ? mailboxes.filter((m) => m.id === params.mailboxId)
+      : mailboxes
+
+  if (selected.length === 0) {
+    return NextResponse.json({ success: true, found: false, message: 'No active mailboxes' })
+  }
+
+  const results = await Promise.all(
+    selected.map((mb) =>
+      queryEmails(mb, {
+        q: params.query,
+        folder: 'inbox',
+        limit: 5,
+        includeCounts: false,
+      })
+    )
+  )
+
+  const afterMs = params.after ? new Date(params.after).getTime() : 0
+  const candidates = results
+    .flatMap((r) => r.emails)
+    .filter((e) => !afterMs || new Date(e.receivedAt).getTime() >= afterMs)
+    .sort((a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime())
+
+  for (const item of candidates) {
+    const mb = selected.find((m) => m.id === item.mailboxId)
+    if (!mb) continue
+    const detail = await getEmailById(mb, item.id)
+    if (!detail) continue
+
+    const plain = `${detail.subject}\n${detail.textBody || detail.htmlBody.replace(/<[^>]+>/g, ' ')}`
+
+    if (params.extract === 'otp') {
+      const otp = extractOtp(plain, params.regex)
+      if (otp) {
+        return NextResponse.json({
+          success: true,
+          found: true,
+          value: otp,
+          emailId: detail.id,
+          subject: detail.subject,
+          receivedAt: detail.receivedAt,
+        })
+      }
+    } else if (params.extract === 'link') {
+      const link = extractLink(detail.textBody, detail.htmlBody, params.linkContains, params.regex)
+      if (link) {
+        return NextResponse.json({
+          success: true,
+          found: true,
+          value: link,
+          emailId: detail.id,
+          subject: detail.subject,
+          receivedAt: detail.receivedAt,
+        })
+      }
+    } else {
+      return NextResponse.json({
+        success: true,
+        found: true,
+        value: plain.trim(),
+        emailId: detail.id,
+        subject: detail.subject,
+        receivedAt: detail.receivedAt,
+      })
+    }
+  }
+
+  return NextResponse.json({ success: true, found: false })
+}
+
+export async function POST(req: Request) {
+  let body: Record<string, unknown> = {}
+  try {
+    body = await req.json()
+  } catch {
+    body = {}
+  }
+
+  if (!(await authorizeRequest(req, body))) {
+    return NextResponse.json({ success: false, message: 'Unauthorized' }, { status: 401 })
+  }
+
+  const query = String(body.query || '').trim()
+  if (!query) {
+    return NextResponse.json({ success: false, message: 'query is required' }, { status: 400 })
+  }
+
+  return handleLookup(req, {
+    query,
+    extract: (body.extract as 'otp' | 'link' | 'text') || 'otp',
+    mailboxId: body.mailboxId ? String(body.mailboxId) : undefined,
+    linkContains: body.linkContains ? String(body.linkContains) : undefined,
+    regex: body.regex ? String(body.regex) : undefined,
+    after: body.after ? String(body.after) : undefined,
+  })
+}
+
+export async function GET(req: Request) {
+  if (!(await authorizeRequest(req))) {
+    return NextResponse.json({ success: false, message: 'Unauthorized' }, { status: 401 })
+  }
+
+  const { searchParams } = new URL(req.url)
+  const query = (searchParams.get('query') || searchParams.get('q') || '').trim()
+  if (!query) {
+    return NextResponse.json({ success: false, message: 'query is required' }, { status: 400 })
+  }
+
+  return handleLookup(req, {
+    query,
+    extract: (searchParams.get('extract') as 'otp' | 'link' | 'text') || 'otp',
+    mailboxId: searchParams.get('mailboxId') || undefined,
+    linkContains: searchParams.get('linkContains') || undefined,
+    regex: searchParams.get('regex') || undefined,
+    after: searchParams.get('after') || undefined,
+  })
+}

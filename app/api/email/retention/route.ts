@@ -1,0 +1,63 @@
+import { NextResponse } from 'next/server'
+import {
+  getRetentionPolicy,
+  listMailboxes,
+  requireEmailSession,
+  saveRetentionPolicy,
+} from '@/lib/mail/permissions'
+import { isStalwartConfigured, purgeOlderThan } from '@/lib/mail/stalwart'
+
+export async function GET() {
+  const authErr = await requireEmailSession()
+  if (authErr) return authErr
+
+  try {
+    const policy = await getRetentionPolicy()
+    return NextResponse.json({ success: true, policy })
+  } catch (e) {
+    console.error('GET /api/email/retention error:', e)
+    return NextResponse.json({ success: false, message: 'Failed to load policy' }, { status: 500 })
+  }
+}
+
+export async function POST(req: Request) {
+  const authErr = await requireEmailSession()
+  if (authErr) return authErr
+
+  try {
+    const body = await req.json()
+    if (body.action === 'run_now') {
+      const policy = await getRetentionPolicy()
+      if (!isStalwartConfigured()) {
+        return NextResponse.json({
+          success: false,
+          message: 'Stalwart is not configured yet',
+        }, { status: 400 })
+      }
+      const mailboxes = (await listMailboxes()).filter((m) => m.active)
+      let deletedCount = 0
+      for (const mb of mailboxes) {
+        deletedCount += await purgeOlderThan(mb, policy.inboxRetentionDays, 'inbox')
+        deletedCount += await purgeOlderThan(mb, policy.trashRetentionDays, 'trash')
+      }
+      const updated = await saveRetentionPolicy({
+        lastRunAt: new Date().toISOString(),
+        lastDeletedCount: deletedCount,
+      })
+      return NextResponse.json({ success: true, deletedCount, policy: updated })
+    }
+
+    const updated = await saveRetentionPolicy({
+      enabled: Boolean(body.enabled),
+      inboxRetentionDays: Number(body.inboxRetentionDays ?? 30),
+      trashRetentionDays: Number(body.trashRetentionDays ?? 7),
+    })
+    return NextResponse.json({ success: true, policy: updated })
+  } catch (e) {
+    console.error('POST /api/email/retention error:', e)
+    return NextResponse.json(
+      { success: false, message: e instanceof Error ? e.message : 'Retention action failed' },
+      { status: 500 }
+    )
+  }
+}
