@@ -40,10 +40,13 @@ function extractProposalNo(text: string): string | null {
 }
 
 function extractOtp(text: string): string | null {
+  if (/Review Customer Option Form/i.test(text) && !/Use OTP\s+\d{4,8}/i.test(text)) {
+    return null
+  }
   const m =
     text.match(/Use OTP\s+(\d{4,8})/i) ||
     text.match(/(\d{4,8})\s*[\r\n]+\s*Valid for/i) ||
-    text.match(/(?:OTP|One[- ]Time Password|verification code)[^0-9]{0,40}(\d{4,8})/i)
+    text.match(/(?:Your|the)\s+(?:OTP|One[- ]Time Password|verification code)\s*(?:is|:)\s*(\d{4,8})/i)
   return m ? m[1] : null
 }
 
