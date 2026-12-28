@@ -37,6 +37,7 @@ import {
     value?: string;
     technique?: string;
     url?: string;
+    openInNewTab?: boolean;
     retries?: number;
     retryDelay?: number;
     onError?: 'stop' | 'continue' | 'retry';
@@ -519,7 +520,7 @@ import {
 
       // Core nodes
       if (d.nodeType === 'trigger')    return base;
-      if (d.nodeType === 'open_url')   return { ...base, url: c.url };
+      if (d.nodeType === 'open_url')   return { ...base, url: c.url, ...(c.openInNewTab ? { open_in_new_tab: true } : {}) };
       if (d.nodeType === 'loop_excel') return { 
         ...base, 
         file: c.fileName || '[provided_by_runner]', 
@@ -950,10 +951,21 @@ import {
               OPEN URL
           ═══════════════════════════════════════════ */}
           {d.nodeType === 'open_url' && (
-            <Field label="Website URL">
-              <input type="text" placeholder="https://…" value={cfg.url || ''}
-                onChange={e => updateCfg('url', e.target.value)} className="cp-input" />
-            </Field>
+            <>
+              <Field label="Website URL">
+                <input type="text" placeholder="https://…" value={cfg.url || ''}
+                  onChange={e => updateCfg('url', e.target.value)} className="cp-input" />
+              </Field>
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cfg.openInNewTab)}
+                  onChange={e => updateCfg('openInNewTab', e.target.checked)}
+                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                Open in new browser tab
+              </label>
+            </>
           )}
 
           {/* ═══════════════════════════════════════════
