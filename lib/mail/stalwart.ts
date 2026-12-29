@@ -357,9 +357,9 @@ export async function queryEmails(
 export async function getEmailsBatch(
   mailbox: MailboxConfig,
   ids: string[]
-): Promise<Array<{ id: string; subject: string; receivedAt: string; textBody: string; htmlBody: string }>> {
+): Promise<Array<{ id: string; subject: string; to: EmailParticipant[]; receivedAt: string; textBody: string; htmlBody: string }>> {
   if (!ids.length) return []
-  const out: Array<{ id: string; subject: string; receivedAt: string; textBody: string; htmlBody: string }> = []
+  const out: Array<{ id: string; subject: string; to: EmailParticipant[]; receivedAt: string; textBody: string; htmlBody: string }> = []
 
   for (let i = 0; i < ids.length; i += 100) {
     const chunk = ids.slice(i, i + 100)
@@ -368,7 +368,7 @@ export async function getEmailsBatch(
         'Email/get',
         {
           ids: chunk,
-          properties: ['id', 'subject', 'receivedAt', 'textBody', 'htmlBody', 'bodyValues'],
+          properties: ['id', 'subject', 'to', 'receivedAt', 'textBody', 'htmlBody', 'bodyValues'],
           fetchTextBodyValues: true,
           fetchHTMLBodyValues: true,
         },
@@ -385,6 +385,7 @@ export async function getEmailsBatch(
       out.push({
         id: String(item.id),
         subject: String(item.subject || '(No Subject)'),
+        to: mapParticipants(item.to),
         receivedAt: String(item.receivedAt || ''),
         textBody,
         htmlBody,

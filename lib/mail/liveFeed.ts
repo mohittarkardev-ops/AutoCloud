@@ -22,6 +22,7 @@ export interface LiveFeedRow {
   otpUsedAt?: string | null
   status: LiveFeedStatus
   subject?: string
+  recipientAlias?: string
   updatedAt: string
 }
 
@@ -58,6 +59,23 @@ function extractRegistrationNo(text: string): string | null {
     text.match(/Vehicle\s*(?:No\.?|Number)\s*[:\-]?\s*([A-Z]{2}\s*\d{1,2}\s*[A-Z]{1,3}\s*\d{3,4})/i) ||
     text.match(/\b([A-Z]{2}\d{1,2}[A-Z]{1,3}\d{3,4})\b/)
   return m ? m[1].replace(/\s+/g, '').toUpperCase() : null
+}
+
+function extractRegistrationFromTo(to?: Array<{ email?: string }>): { reg: string | null; alias: string | null } {
+  if (!Array.isArray(to)) return { reg: null, alias: null }
+  for (const p of to) {
+    const addr = String(p?.email || '').trim().toLowerCase()
+    if (!addr.includes('@')) continue
+    const local = addr.split('@')[0]
+    if (!local || local === 'inbox' || local === 'admin') continue
+    const clean = local.includes('+') ? local.split('+').pop() || '' : local.split('.')[0]
+    const regMatch = clean.replace(/[^a-z0-9]/gi, '').match(/^([a-z]{2}\d{1,2}[a-z]{1,3}\d{3,4})$/i)
+    if (regMatch) {
+      return { reg: regMatch[1].toUpperCase(), alias: addr }
+    }
+    return { reg: null, alias: addr }
+  }
+  return { reg: null, alias: null }
 }
 
 function extractProposalNo(text: string): string | null {
@@ -130,7 +148,7 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
 
       const results = await Promise.all(
         mailboxes.map((mb) =>
-          queryEmails(mb, { allNonTrash: true, limit: 100, includeCounts: false })
+          queryEmails(mb, { allNonTrash: true, limit: 200, includeCounts: false })
         )
       )
 
@@ -158,7 +176,8 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
         for (const detail of details) {
           seenIds.add(`${mbId}:${detail.id}`)
           const plain = `${detail.subject}\n${detail.textBody || detail.htmlBody.replace(/<[^>]+>/g, ' ')}`
-          const reg = extractRegistrationNo(plain)
+          const fromTo = extractRegistrationFromTo(detail.to)
+          const reg = extractRegistrationNo(plain) || fromTo.reg
           if (!reg) continue
 
           const proposalNo = extractProposalNo(plain)
@@ -171,6 +190,7 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
             subject: detail.subject,
             updatedAt: new Date(),
           }
+          if (fromTo.alias) setFields.recipientAlias = fromTo.alias
           if (proposalNo) setFields.proposalNo = proposalNo
           if (link) {
             setFields.link = link
@@ -202,7 +222,7 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
         await db.collection(FEED_COLLECTION).bulkWrite(bulkOps, { ordered: false })
       }
 
-      const trimmedSeen = Array.from(seenIds).slice(-500)
+      const trimmedSeen = Array.from(seenIds).slice(-1000)
       await db.collection(META_COLLECTION).updateOne(
         { key: 'live_feed_sync_v3' },
         { $set: { key: 'live_feed_sync_v3', seenIds: trimmedSeen, updatedAt: new Date() } },

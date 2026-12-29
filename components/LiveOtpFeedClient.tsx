@@ -341,6 +341,11 @@ export default function LiveOtpFeedClient() {
                             Proposal #{row.proposalNo}
                           </div>
                         )}
+                        {row.recipientAlias && (
+                          <div className="text-[10px] text-muted-foreground/80 font-mono mt-0.5 truncate max-w-[200px]" title={row.recipientAlias}>
+                            {row.recipientAlias}
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-3 px-5 whitespace-nowrap">
