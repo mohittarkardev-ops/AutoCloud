@@ -353,7 +353,7 @@ import {
         case 'js_inject':      return cfg.jsCode ? cfg.jsCode.substring(0, 30) + '…' : 'No code';
         case 'extract':        return cfg.extractFields ? cfg.extractFields.split('\n')[0] : 'No fields';
         case 'switch_iframe':  return cfg.action === 'exit' ? 'Exit → Main Page' : `Enter: ${cfg.selector || '—'}`;
-        case 'switch_tab':     return `Tab: ${cfg.action || 'next'}`;
+        case 'switch_tab':     return cfg.action === 'url' ? `Tab URL: ${cfg.url || '?'}` : `Tab: ${cfg.action || 'next'}`;
         case 'press_key':      return cfg.selector ? `${cfg.value || 'ENTER'} on ${cfg.selector}` : `Key: ${cfg.value || 'ENTER'}`;
 
         // ── NEW NODES ──
@@ -586,7 +586,7 @@ import {
       }
 
       if (d.nodeType === 'switch_iframe') return { ...base, action: c.action || 'enter', selector: c.selector };
-      if (d.nodeType === 'switch_tab')    return { ...base, action: c.action || 'next' };
+      if (d.nodeType === 'switch_tab')    return { ...base, action: c.action || 'next', ...(c.url ? { url: c.url } : {}) };
       if (d.nodeType === 'press_key')     return { ...base, value: c.value || 'ENTER', selector: c.selector };
 
       if (d.nodeType === 'checkbox')   return {
@@ -1446,14 +1446,28 @@ import {
           )}
 
           {d.nodeType === 'switch_tab' && (
-            <Field label="Action">
-              <select className="cp-select" value={cfg.action || 'next'} onChange={e => updateCfg('action', e.target.value)}>
-                <option value="next">Next Tab</option>
-                <option value="main">Main / First Tab</option>
-                <option value="last">Latest Tab</option>
-                <option value="close">Close Current Tab</option>
-              </select>
-            </Field>
+            <>
+              <Field label="Action">
+                <select className="cp-select" value={cfg.action || 'next'} onChange={e => updateCfg('action', e.target.value)}>
+                  <option value="next">Next Tab</option>
+                  <option value="main">Main / First Tab</option>
+                  <option value="last">Latest Tab</option>
+                  <option value="url">Find Tab by URL</option>
+                  <option value="close">Close Current Tab</option>
+                </select>
+              </Field>
+              {cfg.action === 'url' && (
+                <Field label="Target URL (contains)" hint="Focuses any open Chrome tab whose URL contains this text">
+                  <input
+                    type="text"
+                    placeholder="https://nysa.icicilombard.com/NysaMotor/optional-form-dashboard"
+                    value={cfg.url || ''}
+                    onChange={e => updateCfg('url', e.target.value)}
+                    className="cp-input font-mono text-[11px]"
+                  />
+                </Field>
+              )}
+            </>
           )}
 
           {d.nodeType === 'press_key' && (
