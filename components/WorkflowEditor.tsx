@@ -23,7 +23,7 @@ import {
   Layers, Monitor, Info, Database, Calculator, UserCheck,
   Shield, Shuffle, AlertTriangle, Variable, SplitSquareHorizontal,
   Upload, FileText, Mail, Copy, Scissors, ClipboardPaste,
-  Undo2, Redo2, LayoutGrid, Search, Trash2, StickyNote, Maximize2,
+  Undo2, Redo2, LayoutGrid, Search, Trash2, StickyNote, Maximize2, CalendarDays,
 } from 'lucide-react';
   import { useRouter, useSearchParams } from 'next/navigation';
   import { saveWorkflow } from '@/app/actions/workflows';
@@ -129,6 +129,15 @@ import {
     // ── NEW: select by value vs text ──
     selectBy?: 'value' | 'text' | 'index' | 'mat_autocomplete';
     matWords?: number;          // how many words to use in autocomplete search
+
+    // ── NEW: Smart Date Fill (type_date) ──
+    dateDayOp?: 'keep' | 'add' | 'sub' | 'set' | 'last_day';
+    dateDayVal?: number;
+    dateMonthOp?: 'keep' | 'add' | 'sub' | 'set';
+    dateMonthVal?: number;
+    dateYearOp?: 'keep' | 'add' | 'sub' | 'set';
+    dateYearVal?: number;
+    dateOutputFormat?: '%d/%m/%Y' | '%d-%m-%Y' | '%Y-%m-%d' | '%m/%d/%Y';
   }
 
   interface AutomationNodeData {
@@ -257,6 +266,7 @@ import {
       case 'Globe':              return <Globe {...p} />;
       case 'MousePointerClick':  return <MousePointerClick {...p} />;
       case 'Keyboard':           return <Keyboard {...p} />;
+      case 'CalendarDays':       return <CalendarDays {...p} />;
       case 'ListFilter':         return <ListFilter {...p} />;
       case 'CheckSquare':        return <CheckSquare {...p} />;
       case 'Timer':              return <Timer {...p} />;
@@ -338,6 +348,14 @@ import {
         case 'open_url':       return cfg.url || 'No URL set';
         case 'loop_excel':     return cfg.fileName || 'No file mapped';
         case 'type_text':      return cfg.selector ? `${cfg.selector} → ${(cfg.value || '').substring(0, 20)}` : 'No selector';
+        case 'type_date': {
+          const ops: string[] = [];
+          if (cfg.dateDayOp && cfg.dateDayOp !== 'keep') ops.push(cfg.dateDayOp === 'last_day' ? 'D:last' : `D:${cfg.dateDayOp}${cfg.dateDayVal ?? 1}`);
+          if (cfg.dateMonthOp && cfg.dateMonthOp !== 'keep') ops.push(`M:${cfg.dateMonthOp}${cfg.dateMonthVal ?? 1}`);
+          if (cfg.dateYearOp && cfg.dateYearOp !== 'keep') ops.push(`Y:${cfg.dateYearOp}${cfg.dateYearVal ?? 1}`);
+          const adj = ops.length ? ` [${ops.join(', ')}]` : '';
+          return cfg.selector ? `${cfg.selector} ← ${(cfg.value || '{{DATE}}').substring(0, 18)}${adj}` : (cfg.value || 'Smart Date Fill');
+        }
         case 'click':          return cfg.selector || 'No selector';
         case 'select':         return cfg.selector ? `${cfg.selector} → ${cfg.value || '?'}` : 'No selector';
         case 'checkbox': {
@@ -652,7 +670,7 @@ import {
         technique:      c.technique,
       };
 
-      if (['type_text', 'click', 'select'].includes(d.nodeType)) {
+      if (['type_text', 'type_date', 'click', 'select'].includes(d.nodeType)) {
         extractTokens(c.value || '');
         extractTokens(c.selector || '');
         return {
@@ -661,6 +679,15 @@ import {
           value:     c.value,
           technique: c.technique,
           fill_strategy: c.fillStrategy || 'force_fill',
+          ...(d.nodeType === 'type_date' ? {
+            date_day_op:        c.dateDayOp || 'keep',
+            date_day_val:       Number(c.dateDayVal ?? 1),
+            date_month_op:      c.dateMonthOp || 'keep',
+            date_month_val:     Number(c.dateMonthVal ?? 1),
+            date_year_op:       c.dateYearOp || 'keep',
+            date_year_val:      Number(c.dateYearVal ?? 1),
+            date_output_format: c.dateOutputFormat || '%d/%m/%Y',
+          } : {}),
           ...(d.nodeType === 'select' ? {
             select_by:       c.selectBy || (c.technique === 'mat_autocomplete' ? 'mat_autocomplete' : 'value'),
             mat_words:       c.matWords ?? 2,
@@ -1107,7 +1134,7 @@ import {
           {/* ═══════════════════════════════════════════
               SELECTOR — shared for click / type / select
           ═══════════════════════════════════════════ */}
-          {['type_text', 'click', 'select', 'upload_file'].includes(d.nodeType) && (
+          {['type_text', 'type_date', 'click', 'select', 'upload_file'].includes(d.nodeType) && (
             <>
               <Field label="Target Selector" hint="CSS selector or XPath">
                 <input type="text" placeholder="e.g. #txtreg or //input[@id='carreg']"
@@ -1134,6 +1161,140 @@ import {
               </div>
             </>
           )}
+
+          {/* ═══════════════════════════════════════════
+              SMART DATE FILL (type_date)
+          ═══════════════════════════════════════════ */}
+          {d.nodeType === 'type_date' && (() => {
+            const previewDate = (() => {
+              const dt = new Date(2027, 0, 15); // Sample: 15/01/2027
+              const yOp = cfg.dateYearOp || 'keep';
+              const yVal = Number(cfg.dateYearVal ?? 1);
+              if (yOp === 'add') dt.setFullYear(dt.getFullYear() + yVal);
+              else if (yOp === 'sub') dt.setFullYear(dt.getFullYear() - yVal);
+              else if (yOp === 'set' && yVal >= 1900) dt.setFullYear(yVal);
+
+              const mOp = cfg.dateMonthOp || 'keep';
+              const mVal = Number(cfg.dateMonthVal ?? 1);
+              if (mOp === 'add') dt.setMonth(dt.getMonth() + mVal);
+              else if (mOp === 'sub') dt.setMonth(dt.getMonth() - mVal);
+              else if (mOp === 'set' && mVal >= 1 && mVal <= 12) dt.setMonth(mVal - 1);
+
+              const dOp = cfg.dateDayOp || 'keep';
+              const dVal = Number(cfg.dateDayVal ?? 1);
+              if (dOp === 'add') dt.setDate(dt.getDate() + dVal);
+              else if (dOp === 'sub') dt.setDate(dt.getDate() - dVal);
+              else if (dOp === 'set' && dVal >= 1 && dVal <= 31) dt.setDate(dVal);
+              else if (dOp === 'last_day') dt.setMonth(dt.getMonth() + 1, 0);
+
+              const dd = String(dt.getDate()).padStart(2, '0');
+              const mm = String(dt.getMonth() + 1).padStart(2, '0');
+              const yyyy = String(dt.getFullYear());
+              const fmt = cfg.dateOutputFormat || '%d/%m/%Y';
+              if (fmt === '%d-%m-%Y') return `${dd}-${mm}-${yyyy}`;
+              if (fmt === '%Y-%m-%d') return `${yyyy}-${mm}-${dd}`;
+              if (fmt === '%m/%d/%Y') return `${mm}/${dd}/${yyyy}`;
+              return `${dd}/${mm}/${yyyy}`;
+            })();
+
+            return (
+              <div className="space-y-3 bg-emerald-500/5 border border-emerald-500/20 rounded-lg p-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                  <CalendarDays size={11} /> Smart Date Fill
+                </p>
+
+                <Field label="Date Value / Excel Column" hint="Pick column chip e.g. {{DUE DATE}}">
+                  {renderVarChips(tok => updateCfg('value', (cfg.value || '') + tok))}
+                  <input
+                    type="text"
+                    placeholder="{{DUE DATE}}"
+                    value={cfg.value || ''}
+                    onChange={e => updateCfg('value', e.target.value)}
+                    className="cp-input font-mono text-[11px]"
+                  />
+                </Field>
+
+                {/* Day / Month / Year conditional rows */}
+                <div className="space-y-2">
+                  <div className="grid grid-cols-[54px_1fr_56px] gap-1.5 items-center">
+                    <span className="text-[11px] font-semibold text-muted-foreground">Day</span>
+                    <select className="cp-select text-[11px]" value={cfg.dateDayOp || 'keep'} onChange={e => updateCfg('dateDayOp', e.target.value as never)}>
+                      <option value="keep">Keep same</option>
+                      <option value="add">+ Add days</option>
+                      <option value="sub">- Subtract days</option>
+                      <option value="set">Set exact day</option>
+                      <option value="last_day">Last day of month</option>
+                    </select>
+                    {!['keep', 'last_day'].includes(cfg.dateDayOp || 'keep') ? (
+                      <input type="number" min={0} max={3650} value={cfg.dateDayVal ?? 1}
+                        onChange={e => updateCfg('dateDayVal', Number(e.target.value))} className="cp-input text-center text-[11px]" />
+                    ) : <span />}
+                  </div>
+
+                  <div className="grid grid-cols-[54px_1fr_56px] gap-1.5 items-center">
+                    <span className="text-[11px] font-semibold text-muted-foreground">Month</span>
+                    <select className="cp-select text-[11px]" value={cfg.dateMonthOp || 'keep'} onChange={e => updateCfg('dateMonthOp', e.target.value as never)}>
+                      <option value="keep">Keep same</option>
+                      <option value="add">+ Add months</option>
+                      <option value="sub">- Subtract months</option>
+                      <option value="set">Set exact (1–12)</option>
+                    </select>
+                    {(cfg.dateMonthOp || 'keep') !== 'keep' ? (
+                      <input type="number" min={1} max={120} value={cfg.dateMonthVal ?? 1}
+                        onChange={e => updateCfg('dateMonthVal', Number(e.target.value))} className="cp-input text-center text-[11px]" />
+                    ) : <span />}
+                  </div>
+
+                  <div className="grid grid-cols-[54px_1fr_56px] gap-1.5 items-center">
+                    <span className="text-[11px] font-semibold text-muted-foreground">Year</span>
+                    <select className="cp-select text-[11px]" value={cfg.dateYearOp || 'keep'} onChange={e => updateCfg('dateYearOp', e.target.value as never)}>
+                      <option value="keep">Keep same</option>
+                      <option value="add">+ Add years</option>
+                      <option value="sub">- Subtract years</option>
+                      <option value="set">Set exact year</option>
+                    </select>
+                    {(cfg.dateYearOp || 'keep') !== 'keep' ? (
+                      <input type="number" min={1} max={2100} value={cfg.dateYearVal ?? 1}
+                        onChange={e => updateCfg('dateYearVal', Number(e.target.value))} className="cp-input text-center text-[11px]" />
+                    ) : <span />}
+                  </div>
+                </div>
+
+                <Field label="Output Format">
+                  <select className="cp-select text-[11px]" value={cfg.dateOutputFormat || '%d/%m/%Y'} onChange={e => updateCfg('dateOutputFormat', e.target.value as never)}>
+                    <option value="%d/%m/%Y">DD/MM/YYYY (e.g. 16/01/2027)</option>
+                    <option value="%d-%m-%Y">DD-MM-YYYY (e.g. 16-01-2027)</option>
+                    <option value="%Y-%m-%d">YYYY-MM-DD (e.g. 2027-01-16)</option>
+                    <option value="%m/%d/%Y">MM/DD/YYYY (e.g. 01/16/2027)</option>
+                  </select>
+                </Field>
+
+                <div className="text-[10px] font-mono bg-background/80 border border-emerald-500/20 rounded px-2.5 py-1.5 text-emerald-700 dark:text-emerald-300">
+                  Preview: 15/01/2027 → <span className="font-bold">{previewDate}</span>
+                </div>
+
+                <Field label="Fill Strategy" hint="When to fill vs skip the field">
+                  <div className="grid grid-cols-1 gap-1">
+                    {([
+                      { value: 'force_fill',         label: '⚡ Force Fill', desc: 'Always clear & type adjusted date' },
+                      { value: 'fill_if_empty',      label: '🔍 Fill if Empty', desc: 'Skips if already has a value' },
+                      { value: 'fill_if_zero_or_na', label: '0️⃣ Fill if 0 / NA', desc: 'Fills if empty, "0", or "NA"' },
+                    ] as const).map(opt => (
+                      <button key={opt.value} type="button" onClick={() => updateCfg('fillStrategy', opt.value)}
+                        className={`text-left px-3 py-1.5 rounded-lg border transition-all ${
+                          (cfg.fillStrategy || 'force_fill') === opt.value
+                            ? 'border-primary bg-primary/5'
+                            : 'border-border hover:border-border/80 hover:bg-muted/40'
+                        }`}>
+                        <div className="text-[11px] font-semibold">{opt.label}</div>
+                        <div className="text-[10px] text-muted-foreground">{opt.desc}</div>
+                      </button>
+                    ))}
+                  </div>
+                </Field>
+              </div>
+            );
+          })()}
 
           {/* ═══════════════════════════════════════════
               VALUE + FILL STRATEGY (type_text / select)
@@ -1246,10 +1407,10 @@ import {
           {/* ═══════════════════════════════════════════
               TECHNIQUE GRID
           ═══════════════════════════════════════════ */}
-          {['type_text', 'click', 'select', 'checkbox'].includes(d.nodeType) && (
+          {['type_text', 'type_date', 'click', 'select', 'checkbox'].includes(d.nodeType) && (
             <div className="space-y-2 pt-1 border-t border-border/50">
               <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground pt-1">Injection Technique</p>
-              <TechGrid nodeType={d.nodeType} value={cfg.technique || 'send_keys'} onChange={v => updateCfg('technique', v)} />
+              <TechGrid nodeType={d.nodeType === 'type_date' ? 'type_text' : d.nodeType} value={cfg.technique || 'send_keys'} onChange={v => updateCfg('technique', v)} />
             </div>
           )}
 
@@ -2636,7 +2797,7 @@ import {
             checkAction: 'ensure_checked',
             stateSelector: '',
             waitAfterMs: 0,
-            fillStrategy: 'fill_if_zero_or_na',
+            fillStrategy: rType === 'type_date' ? 'force_fill' : 'fill_if_zero_or_na',
             scrollIntoView: false,
             scrollBlock: 'center',
             selectBy: 'value',
@@ -3067,6 +3228,7 @@ import {
     ]},
     { title: 'Interactions', tools: [
       { icon: Keyboard,        label: 'Type Text / Date', nodeType: 'type_text',     sub: 'Fill text field',    iName: 'Keyboard',         category: 'action'   },
+      { icon: CalendarDays,    label: 'Smart Date Fill',  nodeType: 'type_date',     sub: 'Adjust & type date', iName: 'CalendarDays',     category: 'action', badge: 'NEW', badgeColor: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' },
       { icon: MousePointerClick, label: 'Click Element',  nodeType: 'click',         sub: 'Button / link / JS', iName: 'MousePointerClick', category: 'action'  },
       { icon: ListFilter,      label: 'Select Dropdown',  nodeType: 'select',        sub: 'Native or Material', iName: 'ListFilter',       category: 'action'   },
       { icon: CheckSquare,     label: 'Toggle Checkbox',  nodeType: 'checkbox',      sub: 'Smart state-aware',  iName: 'CheckSquare',      category: 'action'   },
