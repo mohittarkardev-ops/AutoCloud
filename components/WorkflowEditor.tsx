@@ -22,7 +22,8 @@ import {
   GitBranch, RefreshCw, Download, Eye, ChevronDown,
   Layers, Monitor, Info, Database, Calculator, UserCheck,
   Shield, Shuffle, AlertTriangle, Variable, SplitSquareHorizontal,
-  Upload, FileText, Mail,
+  Upload, FileText, Mail, Copy, Scissors, ClipboardPaste,
+  Undo2, Redo2, LayoutGrid, Search, Trash2, StickyNote, Maximize2,
 } from 'lucide-react';
   import { useRouter, useSearchParams } from 'next/navigation';
   import { saveWorkflow } from '@/app/actions/workflows';
@@ -38,6 +39,8 @@ import {
     technique?: string;
     url?: string;
     openInNewTab?: boolean;
+    openIfMissing?: boolean;
+    tabIndex?: number;
     retries?: number;
     retryDelay?: number;
     onError?: 'stop' | 'continue' | 'retry';
@@ -53,6 +56,7 @@ import {
     stateSelector?: string;
     fileName?: string;
     notes?: string;
+    colorTag?: 'default' | 'emerald' | 'sky' | 'amber' | 'violet' | 'rose';
     action?: string;
     waitAfterMs?: number;
 
@@ -353,7 +357,15 @@ import {
         case 'js_inject':      return cfg.jsCode ? cfg.jsCode.substring(0, 30) + '…' : 'No code';
         case 'extract':        return cfg.extractFields ? cfg.extractFields.split('\n')[0] : 'No fields';
         case 'switch_iframe':  return cfg.action === 'exit' ? 'Exit → Main Page' : `Enter: ${cfg.selector || '—'}`;
-        case 'switch_tab':     return cfg.action === 'url' ? `Tab URL: ${cfg.url || '?'}` : `Tab: ${cfg.action || 'next'}`;
+        case 'switch_tab': {
+          const act = cfg.action || 'next';
+          if (act === 'url') return `Tab URL: ${cfg.url || '?'}`;
+          if (act === 'by_title') return `Tab Title: ${cfg.url || '?'}`;
+          if (act === 'by_index') return `Tab #${cfg.tabIndex || 1}`;
+          if (act === 'open_new') return cfg.url ? `New Tab: ${cfg.url}` : 'Open New Tab';
+          if (act === 'close_by_url') return `Close URL: ${cfg.url || '?'}`;
+          return `Tab: ${act}`;
+        }
         case 'press_key':      return cfg.selector ? `${cfg.value || 'ENTER'} on ${cfg.selector}` : `Key: ${cfg.value || 'ENTER'}`;
 
         // ── NEW NODES ──
@@ -385,11 +397,20 @@ import {
     const techBadge = cfg.technique && !['send_keys', 'standard_click', 'standard'].includes(cfg.technique)
       ? cfg.technique.replace(/_/g, ' ') : null;
     const fillBadge = cfg.fillStrategy === 'force_fill' ? 'force-fill' : cfg.fillStrategy === 'fill_if_empty' ? 'if-empty' : null;
+    const tagBorderMap: Record<string, string> = {
+      emerald: 'border-l-4 border-l-emerald-500',
+      sky:     'border-l-4 border-l-sky-500',
+      amber:   'border-l-4 border-l-amber-500',
+      violet:  'border-l-4 border-l-violet-500',
+      rose:    'border-l-4 border-l-rose-500',
+    };
+    const tagClass = cfg.colorTag && tagBorderMap[cfg.colorTag] ? tagBorderMap[cfg.colorTag] : '';
 
     return (
       <div className={`
         bg-card border rounded-xl shadow-sm w-[270px] overflow-hidden transition-all duration-150
         ${selected ? 'border-primary shadow-md shadow-primary/10' : 'border-border hover:border-border/80 hover:shadow-md'}
+        ${tagClass}
         ${statusRing(data.status)}
       `}>
         {/* Header */}
@@ -435,10 +456,38 @@ import {
               }`}>{data.status}</span>
             )}
           </div>
+          {cfg.notes && (
+            <div className="flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-300 bg-amber-500/10 rounded px-2 py-0.5 truncate border border-amber-500/20">
+              <StickyNote size={9} className="flex-shrink-0 opacity-80" />
+              <span className="truncate">{cfg.notes}</span>
+            </div>
+          )}
         </div>
       </div>
     );
   };
+
+  const CLIPBOARD_STORAGE_KEY = 'autocloud_workflow_clipboard_v1';
+
+  function extractWorkflowVariables(nodes: Node[]): string[] {
+    const found = new Set<string>();
+    const re = /\{\{([^}]+)\}\}/g;
+    for (const n of nodes) {
+      const nd = n.data as unknown as AutomationNodeData;
+      const c = nd?.config;
+      if (!c) continue;
+      if (c.variableName) found.add(c.variableName);
+      if (c.calcOutputVar) found.add(c.calcOutputVar);
+      const textFields = [c.value, c.url, c.mailQuery, c.selector, c.calcInput, c.renameTemplate];
+      for (const f of textFields) {
+        if (!f) continue;
+        for (const m of f.matchAll(re)) {
+          if (m[1]?.trim()) found.add(m[1].trim());
+        }
+      }
+    }
+    return Array.from(found);
+  }
 
   const nodeTypes = { automation: AutomationNode };
   const getId = () => `node_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
@@ -586,7 +635,13 @@ import {
       }
 
       if (d.nodeType === 'switch_iframe') return { ...base, action: c.action || 'enter', selector: c.selector };
-      if (d.nodeType === 'switch_tab')    return { ...base, action: c.action || 'next', ...(c.url ? { url: c.url } : {}) };
+      if (d.nodeType === 'switch_tab')    return {
+        ...base,
+        action: c.action || 'next',
+        ...(c.url ? { url: c.url } : {}),
+        ...(c.openIfMissing ? { open_if_missing: true } : {}),
+        ...(c.tabIndex ? { tab_index: Number(c.tabIndex) } : {}),
+      };
       if (d.nodeType === 'press_key')     return { ...base, value: c.value || 'ENTER', selector: c.selector };
 
       if (d.nodeType === 'checkbox')   return {
@@ -738,17 +793,38 @@ import {
   // ─────────────────────────────────────────────
   // 🟢 3. इसे ढूँढकर रिप्लेस करें
   const ConfigPanel = ({
-    nodes, // <-- 👇 ये नया ऐड किया है
-    selectedNode, updateNodeData, availableColumns, setAvailableColumns,
+    nodes,
+    selectedNode, updateNodeData, availableColumns, setAvailableColumns, onDuplicateNode,
   }: {
-    nodes: Node[]; // <-- 👇 ये नया ऐड किया है
+    nodes: Node[];
     selectedNode: Node | null;
     updateNodeData: (id: string, data: Partial<AutomationNodeData>) => void;
     availableColumns: string[];
     setAvailableColumns: (cols: string[]) => void;
+    onDuplicateNode?: (id: string) => void;
   }) => {
   // 🟢 यहाँ तक
     const [showPresets, setShowPresets] = useState(false);
+    const [recordingKey, setRecordingKey] = useState(false);
+
+    const formatRecordedKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+      const modOnly = ['Control', 'Shift', 'Alt', 'Meta'].includes(e.key);
+      if (modOnly) return null;
+      const parts: string[] = [];
+      if (e.ctrlKey) parts.push('CTRL');
+      if (e.shiftKey) parts.push('SHIFT');
+      if (e.altKey) parts.push('ALT');
+      if (e.metaKey) parts.push('META');
+      const kMap: Record<string, string> = {
+        Enter: 'ENTER', Tab: 'TAB', Escape: 'ESCAPE', ' ': 'SPACE',
+        Backspace: 'BACKSPACE', Delete: 'DELETE', Insert: 'INSERT',
+        Home: 'HOME', End: 'END', PageUp: 'PAGEUP', PageDown: 'PAGEDOWN',
+        ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
+      };
+      const main = kMap[e.key] || (e.key.length === 1 ? e.key.toUpperCase() : e.key.toUpperCase());
+      parts.push(main);
+      return parts.join('+');
+    };
     const [localSeq, setLocalSeq] = useState<string | number>('');
 
     // 🔴 THE FIX: Dependency list mein sirf ID rakhi hai.
@@ -825,6 +901,25 @@ import {
 
     const hasPresets = ICICI_PRESETS[d.nodeType];
     const s = catStyle(d.category);
+    const allVarChips = Array.from(new Set([...availableColumns, ...extractWorkflowVariables(nodes)]));
+
+    const renderVarChips = (onInsert: (token: string) => void) => {
+      if (allVarChips.length === 0) return null;
+      return (
+        <div className="flex flex-wrap gap-1 mb-1.5">
+          {allVarChips.map(v => (
+            <button
+              key={v}
+              type="button"
+              onClick={() => onInsert(`{{${v}}}`)}
+              className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-500/20 transition-colors cursor-pointer border border-purple-500/20"
+            >
+              {`{{${v}}}`}
+            </button>
+          ))}
+        </div>
+      );
+    };
 
     return (
       <aside className="w-[300px] border-l bg-card flex flex-col h-full overflow-hidden flex-shrink-0">
@@ -837,6 +932,16 @@ import {
             <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Configure Block</p>
             <p className="text-xs font-medium truncate">{d.label}</p>
           </div>
+          {onDuplicateNode && (
+            <button
+              type="button"
+              title="Duplicate Block (Ctrl+D)"
+              onClick={() => onDuplicateNode(selectedNode.id)}
+              className="p-1.5 rounded-lg border border-border bg-background/70 hover:bg-muted text-muted-foreground hover:text-foreground transition-colors flex-shrink-0"
+            >
+              <Copy size={13} />
+            </button>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
@@ -952,7 +1057,8 @@ import {
           ═══════════════════════════════════════════ */}
           {d.nodeType === 'open_url' && (
             <>
-              <Field label="Website URL">
+              <Field label="Website URL" hint="Click a variable chip to insert">
+                {renderVarChips(tok => updateCfg('url', (cfg.url || '') + tok))}
                 <input type="text" placeholder="https://…" value={cfg.url || ''}
                   onChange={e => updateCfg('url', e.target.value)} className="cp-input" />
               </Field>
@@ -1005,17 +1111,8 @@ import {
           {['type_text', 'select'].includes(d.nodeType) && (
             <>
               <Field label="Value">
-                {availableColumns.length > 0 && (
-                  <div className="flex flex-wrap gap-1 mb-2">
-                    {availableColumns.map(col => (
-                      <button key={col} onClick={() => insertColumn(col)}
-                        className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-500/20 transition-colors cursor-pointer border border-purple-500/20">
-                        {`{{${col}}}`}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <textarea placeholder="Type value or click a column chip…"
+                {renderVarChips(tok => updateCfg('value', (cfg.value || '') + tok))}
+                <textarea placeholder="Type value or click a variable chip…"
                   value={cfg.value || ''} onChange={e => updateCfg('value', e.target.value)} className="cp-textarea" />
               </Field>
 
@@ -1453,11 +1550,25 @@ import {
                   <option value="main">Main / First Tab</option>
                   <option value="last">Latest Tab</option>
                   <option value="url">Find Tab by URL</option>
+                  <option value="by_title">Find Tab by Title</option>
+                  <option value="by_index">Switch to Tab #N</option>
+                  <option value="open_new">Open New Tab</option>
                   <option value="close">Close Current Tab</option>
+                  <option value="close_others">Close All Other Tabs</option>
+                  <option value="close_by_url">Close Tab by URL</option>
                 </select>
               </Field>
-              {cfg.action === 'url' && (
-                <Field label="Target URL (contains)" hint="Focuses any open Chrome tab whose URL contains this text">
+              {['url', 'open_new', 'close_by_url'].includes(cfg.action || '') && (
+                <Field
+                  label={cfg.action === 'open_new' ? 'URL (optional)' : 'Target URL (contains)'}
+                  hint={
+                    cfg.action === 'open_new'
+                      ? 'Opens a blank tab if empty'
+                      : cfg.action === 'close_by_url'
+                        ? 'Closes any open tab whose URL contains this text'
+                        : 'Focuses any open Chrome tab whose URL contains this text'
+                  }
+                >
                   <input
                     type="text"
                     placeholder="https://nysa.icicilombard.com/NysaMotor/optional-form-dashboard"
@@ -1467,21 +1578,96 @@ import {
                   />
                 </Field>
               )}
+              {cfg.action === 'url' && (
+                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(cfg.openIfMissing)}
+                    onChange={e => updateCfg('openIfMissing', e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  Open URL in new tab if not found
+                </label>
+              )}
+              {cfg.action === 'by_title' && (
+                <Field label="Tab Title (contains)" hint="Matches any open Chrome tab whose title contains this text">
+                  <input
+                    type="text"
+                    placeholder="e.g. Optional Form Dashboard"
+                    value={cfg.url || ''}
+                    onChange={e => updateCfg('url', e.target.value)}
+                    className="cp-input text-[11px]"
+                  />
+                </Field>
+              )}
+              {cfg.action === 'by_index' && (
+                <Field label="Tab Number (1 = First Tab)">
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={cfg.tabIndex ?? 1}
+                    onChange={e => updateCfg('tabIndex', Math.max(1, Number(e.target.value) || 1))}
+                    className="cp-input"
+                  />
+                </Field>
+              )}
             </>
           )}
 
           {d.nodeType === 'press_key' && (
             <>
-              <Field label="Key to Press">
-                <select className="cp-select" value={cfg.value || 'ENTER'} onChange={e => updateCfg('value', e.target.value)}>
-                  <option value="ENTER">ENTER</option>
-                  <option value="TAB">TAB</option>
-                  <option value="ESCAPE">ESCAPE</option>
-                  <option value="SPACE">SPACE</option>
-                  <option value="BACKSPACE">BACKSPACE</option>
-                  <option value="UP">UP ↑</option>
-                  <option value="DOWN">DOWN ↓</option>
-                </select>
+              <Field label="Key or Combination" hint="Click Record and press any key/combo (e.g. CTRL+A, CTRL+-, ENTER)">
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={recordingKey ? 'Press any key / combo now…' : (cfg.value || 'ENTER')}
+                    readOnly={recordingKey}
+                    onChange={e => updateCfg('value', e.target.value.toUpperCase())}
+                    onBlur={() => setRecordingKey(false)}
+                    onKeyDown={e => {
+                      if (!recordingKey) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const combo = formatRecordedKey(e);
+                      if (combo) {
+                        updateCfg('value', combo);
+                        setRecordingKey(false);
+                      }
+                    }}
+                    placeholder="e.g. ENTER or CTRL+SHIFT+T"
+                    className={`cp-input font-mono text-[11px] flex-1 ${
+                      recordingKey ? 'ring-2 ring-emerald-500 bg-emerald-50/60 text-emerald-700 font-semibold' : ''
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setRecordingKey(v => !v)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition shrink-0 ${
+                      recordingKey
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-muted/60 hover:bg-muted text-foreground border-border'
+                    }`}
+                  >
+                    {recordingKey ? 'Listening…' : 'Record'}
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1 mt-1.5">
+                  {['ENTER', 'TAB', 'ESCAPE', 'CTRL+A', 'CTRL+C', 'CTRL+V', 'CTRL+-', 'CTRL+0'].map(k => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => { updateCfg('value', k); setRecordingKey(false); }}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono border transition ${
+                        (cfg.value || 'ENTER') === k
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-muted/40 hover:bg-muted text-muted-foreground border-border'
+                      }`}
+                    >
+                      {k}
+                    </button>
+                  ))}
+                </div>
               </Field>
               <Field label="Target Selector (optional)">
                 <input type="text" placeholder="#search-input (optional)" value={cfg.selector || ''}
@@ -1566,10 +1752,11 @@ import {
                   </select>
                 </Field>
 
-                <Field label="Search Query" hint="Supports {{Registration}} or keywords like &quot;Use OTP&quot; {{Registration}}">
+                <Field label="Search Query" hint="Supports {{Registration No}} or keywords like &quot;Use OTP&quot; {{Registration No}}">
+                  {renderVarChips(tok => updateCfg('mailQuery', (cfg.mailQuery || '') + tok))}
                   <input
                     type="text"
-                    placeholder="{{Registration}}"
+                    placeholder="{{Registration No}}"
                     value={cfg.mailQuery || ''}
                     onChange={e => updateCfg('mailQuery', e.target.value)}
                     className="cp-input font-mono text-[11px]"
@@ -2004,9 +2191,31 @@ import {
             </div>
           )}
 
-          {/* Notes */}
-          <div className="border-t border-border/50 pt-3">
-            <Field label="Notes (optional)">
+          {/* Color Tag & Notes */}
+          <div className="border-t border-border/50 pt-3 space-y-3">
+            <Field label="Card Color Tag">
+              <div className="flex items-center gap-2">
+                {([
+                  { id: 'default', cls: 'bg-muted border-border', title: 'None' },
+                  { id: 'emerald', cls: 'bg-emerald-500 border-emerald-600', title: 'Green' },
+                  { id: 'sky',     cls: 'bg-sky-500 border-sky-600', title: 'Blue' },
+                  { id: 'amber',   cls: 'bg-amber-500 border-amber-600', title: 'Amber' },
+                  { id: 'violet',  cls: 'bg-violet-500 border-violet-600', title: 'Purple' },
+                  { id: 'rose',    cls: 'bg-rose-500 border-rose-600', title: 'Red' },
+                ] as const).map(sw => (
+                  <button
+                    key={sw.id}
+                    type="button"
+                    title={sw.title}
+                    onClick={() => updateCfg('colorTag', sw.id)}
+                    className={`w-5 h-5 rounded-full border transition-transform ${sw.cls} ${
+                      (cfg.colorTag || 'default') === sw.id ? 'ring-2 ring-offset-2 ring-primary scale-110' : 'opacity-75 hover:opacity-100'
+                    }`}
+                  />
+                ))}
+              </div>
+            </Field>
+            <Field label="Notes (optional)" hint="Shown as a preview badge on the block">
               <input type="text" placeholder="Reminder or explanation…" value={cfg.notes || ''}
                 onChange={e => updateCfg('notes', e.target.value)} className="cp-input" />
             </Field>
@@ -2072,6 +2281,7 @@ import {
   const FlowCanvas = ({
     nodes, setNodes, setSelectedNodeId, availableColumns,
     workflowId, initialName, initialDesc,
+    onPushHistory, onUndo, onRedo, canUndo, canRedo, onDuplicateNodes,
   }: {
     nodes: Node[];
     setNodes: React.Dispatch<React.SetStateAction<Node[]>>;
@@ -2080,10 +2290,17 @@ import {
     workflowId: string | null;
     initialName: string;
     initialDesc: string;
+    onPushHistory: (snapshot: Node[]) => void;
+    onUndo: () => void;
+    onRedo: () => void;
+    canUndo: boolean;
+    canRedo: boolean;
+    onDuplicateNodes: (targetIds: string[]) => void;
   }) => {
     const reactFlowWrapper              = useRef<HTMLDivElement>(null);
+    const searchInputRef                = useRef<HTMLInputElement>(null);
     const dropProcessed                 = useRef(false);
-    const { screenToFlowPosition, getNodes } = useReactFlow();
+    const { screenToFlowPosition, getNodes, setCenter, fitView } = useReactFlow();
     const router                        = useRouter();
     const [isSaving, setIsSaving]       = useState(false);
     const [saved, setSaved]             = useState(false);
@@ -2091,14 +2308,214 @@ import {
     const [jsonDialogOpen, setJsonDialogOpen] = useState(false);
     const [wfName, setWfName]           = useState(initialName);
     const [wfDesc, setWfDesc]           = useState(initialDesc);
+    const [searchQuery, setSearchQuery] = useState('');
+    const [clipboardCount, setClipboardCount] = useState(0);
+    const [toastMsg, setToastMsg]       = useState<string | null>(null);
+    const [contextMenu, setContextMenu] = useState<{
+      x: number;
+      y: number;
+      flowX: number;
+      flowY: number;
+      nodeId: string | null;
+    } | null>(null);
+
+    const showToast = useCallback((msg: string) => {
+      setToastMsg(msg);
+      setTimeout(() => setToastMsg(prev => (prev === msg ? null : prev)), 2200);
+    }, []);
+
+    const refreshClipboardCount = useCallback(() => {
+      try {
+        const raw = localStorage.getItem(CLIPBOARD_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        setClipboardCount(Array.isArray(parsed) ? parsed.length : 0);
+      } catch {
+        setClipboardCount(0);
+      }
+    }, []);
+
+    useEffect(() => {
+      refreshClipboardCount();
+      window.addEventListener('storage', refreshClipboardCount);
+      return () => window.removeEventListener('storage', refreshClipboardCount);
+    }, [refreshClipboardCount]);
 
     useEffect(() => { if (initialName) setWfName(initialName); }, [initialName]);
     useEffect(() => { if (initialDesc) setWfDesc(initialDesc); }, [initialDesc]);
 
     const onNodesChange = useCallback(
-      (changes: NodeChange[]) => setNodes(nds => applyNodeChanges(changes, nds)),
-      [setNodes],
+      (changes: NodeChange[]) => {
+        const hasRemove = changes.some(c => c.type === 'remove');
+        if (hasRemove) onPushHistory(getNodes());
+        setNodes(nds => applyNodeChanges(changes, nds));
+      },
+      [setNodes, onPushHistory, getNodes],
     );
+
+    const copyNodes = useCallback((targetIds: string[]) => {
+      const current = getNodes();
+      const selected = current.filter(n => targetIds.includes(n.id));
+      if (selected.length === 0) return;
+      const serialized = selected.map(n => ({
+        type: n.type,
+        position: n.position,
+        style: n.style,
+        data: n.data,
+      }));
+      try {
+        localStorage.setItem(CLIPBOARD_STORAGE_KEY, JSON.stringify(serialized));
+        setClipboardCount(serialized.length);
+        showToast(`Copied ${serialized.length} block${serialized.length > 1 ? 's' : ''} (cross-workflow ready)`);
+      } catch {
+        showToast('Clipboard storage unavailable');
+      }
+    }, [getNodes, showToast]);
+
+    const deleteNodesById = useCallback((targetIds: string[]) => {
+      if (targetIds.length === 0) return;
+      onPushHistory(getNodes());
+      setNodes(nds => nds.filter(n => !targetIds.includes(n.id)));
+      setSelectedNodeId(null);
+    }, [getNodes, onPushHistory, setNodes, setSelectedNodeId]);
+
+    const cutNodes = useCallback((targetIds: string[]) => {
+      copyNodes(targetIds);
+      deleteNodesById(targetIds);
+      showToast(`Cut ${targetIds.length} block${targetIds.length > 1 ? 's' : ''}`);
+    }, [copyNodes, deleteNodesById, showToast]);
+
+    const pasteNodes = useCallback((flowPos?: { x: number; y: number }) => {
+      try {
+        const raw = localStorage.getItem(CLIPBOARD_STORAGE_KEY);
+        const items = raw ? JSON.parse(raw) : [];
+        if (!Array.isArray(items) || items.length === 0) {
+          showToast('Clipboard is empty');
+          return;
+        }
+        onPushHistory(getNodes());
+        const minX = Math.min(...items.map((it: Node) => it.position?.x ?? 0));
+        const minY = Math.min(...items.map((it: Node) => it.position?.y ?? 0));
+        const created: Node[] = items.map((it: Node, idx: number) => {
+          const clonedData = JSON.parse(JSON.stringify(it.data || {}));
+          clonedData.sequence = 0; // Unnumbered on paste so existing step order is untouched
+          clonedData.status = 'idle';
+          const basePos = flowPos
+            ? { x: flowPos.x + ((it.position?.x ?? 0) - minX), y: flowPos.y + ((it.position?.y ?? 0) - minY) }
+            : { x: (it.position?.x ?? 0) + 40 + idx * 12, y: (it.position?.y ?? 0) + 40 + idx * 12 };
+          return {
+            id: getId(),
+            type: it.type || 'automation',
+            position: basePos,
+            style: it.style || { zIndex: 10 },
+            data: clonedData,
+            selected: idx === 0,
+          };
+        });
+        setNodes(nds => [...nds.map(n => ({ ...n, selected: false })), ...created]);
+        if (created[0]) setSelectedNodeId(created[0].id);
+        showToast(`Pasted ${created.length} block${created.length > 1 ? 's' : ''}`);
+      } catch {
+        showToast('Failed to paste block');
+      }
+    }, [getNodes, onPushHistory, setNodes, setSelectedNodeId, showToast]);
+
+    const autoArrangeGrid = useCallback(() => {
+      const current = getNodes();
+      if (current.length === 0) return;
+      onPushHistory(current);
+      const numbered = current
+        .filter(n => !n.parentId && ((n.data as unknown as AutomationNodeData).sequence || 0) > 0)
+        .sort((a, b) => ((a.data as unknown as AutomationNodeData).sequence || 0) - ((b.data as unknown as AutomationNodeData).sequence || 0));
+      const unnumbered = current.filter(
+        n => !n.parentId && ((n.data as unknown as AutomationNodeData).sequence || 0) <= 0
+      );
+
+      const posMap = new Map<string, { x: number; y: number }>();
+      numbered.forEach((n, i) => {
+        posMap.set(n.id, { x: 60 + (i % 4) * 320, y: 60 + Math.floor(i / 4) * 170 });
+      });
+      const unnumberedStartY = numbered.length > 0 ? 60 + (Math.ceil(numbered.length / 4) + 1) * 170 : 60;
+      unnumbered.forEach((n, i) => {
+        posMap.set(n.id, { x: 60 + (i % 4) * 320, y: unnumberedStartY + Math.floor(i / 4) * 170 });
+      });
+
+      setNodes(nds => nds.map(n => (posMap.has(n.id) ? { ...n, position: posMap.get(n.id)! } : n)));
+      setTimeout(() => fitView({ padding: 0.15, duration: 350 }), 40);
+      showToast('Tidied canvas grid');
+    }, [getNodes, onPushHistory, setNodes, fitView, showToast]);
+
+    const jumpToNode = useCallback((node: Node) => {
+      setNodes(nds => nds.map(n => ({ ...n, selected: n.id === node.id })));
+      setSelectedNodeId(node.id);
+      setCenter(node.position.x + 135, node.position.y + 50, { zoom: 1, duration: 350 });
+    }, [setNodes, setSelectedNodeId, setCenter]);
+
+    const searchMatches = searchQuery.trim()
+      ? nodes.filter(n => {
+          const d = n.data as unknown as AutomationNodeData;
+          const q = searchQuery.trim().toLowerCase();
+          const seqStr = String(d.sequence || '');
+          const hay = [
+            seqStr,
+            d.label,
+            d.nodeType,
+            d.config?.selector,
+            d.config?.value,
+            d.config?.url,
+            d.config?.mailQuery,
+            d.config?.notes,
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          return hay.includes(q);
+        })
+      : [];
+
+    // Keyboard shortcuts: Ctrl+Z, Ctrl+Y, Ctrl+D, Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+F
+    useEffect(() => {
+      const onKeyDown = (e: KeyboardEvent) => {
+        const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+        const isEditing = tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target as HTMLElement | null)?.isContentEditable;
+
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+          e.preventDefault();
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+          return;
+        }
+        if (isEditing) return;
+
+        const mod = e.ctrlKey || e.metaKey;
+        if (!mod) {
+          if (e.key === 'Escape') setContextMenu(null);
+          return;
+        }
+        const k = e.key.toLowerCase();
+        const selectedIds = getNodes().filter(n => n.selected).map(n => n.id);
+        if (k === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          onUndo();
+        } else if (k === 'y' || (k === 'z' && e.shiftKey)) {
+          e.preventDefault();
+          onRedo();
+        } else if (k === 'd' && selectedIds.length > 0) {
+          e.preventDefault();
+          onDuplicateNodes(selectedIds);
+        } else if (k === 'c' && selectedIds.length > 0) {
+          e.preventDefault();
+          copyNodes(selectedIds);
+        } else if (k === 'x' && selectedIds.length > 0) {
+          e.preventDefault();
+          cutNodes(selectedIds);
+        } else if (k === 'v') {
+          e.preventDefault();
+          pasteNodes();
+        }
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+    }, [getNodes, onUndo, onRedo, onDuplicateNodes, copyNodes, cutNodes, pasteNodes]);
 
     useOnSelectionChange({
       onChange: ({ nodes: sel }) => setSelectedNodeId(sel.length > 0 ? sel[0].id : null),
@@ -2225,6 +2642,7 @@ import {
           status: 'idle',
         } as unknown as Record<string, unknown>,
       };
+      onPushHistory(getNodes());
       setNodes(nds => nds.concat(newNode));
     }, [reactFlowWrapper, screenToFlowPosition, setNodes]);
 
@@ -2233,8 +2651,15 @@ import {
       setIsSaving(true);
       const result = await saveWorkflow(workflowId || null, wfName, wfDesc, nodes, []);
       if (result.success) {
-        setSaved(true); setSaveDialogOpen(false);
-        setTimeout(() => router.push('/workflows'), 1500);
+        setIsSaving(false);
+        setSaved(true);
+        setSaveDialogOpen(false);
+        if (workflowId) {
+          // Stay in editor when updating an existing workflow
+          setTimeout(() => setSaved(false), 2500);
+        } else {
+          setTimeout(() => router.push('/workflows'), 1200);
+        }
       } else {
         alert('Failed to save workflow to database!');
         setIsSaving(false);
@@ -2249,41 +2674,281 @@ import {
       a.download = (wfName || 'workflow') + '.json'; a.click();
     };
 
+    const openContextMenuAt = useCallback((clientX: number, clientY: number, nodeId: string | null) => {
+      if (!reactFlowWrapper.current) return;
+      const bounds = reactFlowWrapper.current.getBoundingClientRect();
+      const flowPos = screenToFlowPosition({ x: clientX - bounds.left, y: clientY - bounds.top });
+      refreshClipboardCount();
+      setContextMenu({
+        x: Math.min(clientX - bounds.left, bounds.width - 215),
+        y: Math.min(clientY - bounds.top, bounds.height - 260),
+        flowX: flowPos.x,
+        flowY: flowPos.y,
+        nodeId,
+      });
+    }, [screenToFlowPosition, refreshClipboardCount]);
+
+    const setNodeColorTag = useCallback((nodeId: string, colorTag: NodeConfig['colorTag']) => {
+      onPushHistory(getNodes());
+      setNodes(nds => nds.map(n => {
+        if (n.id !== nodeId) return n;
+        const nd = n.data as unknown as AutomationNodeData;
+        return { ...n, data: { ...nd, config: { ...(nd.config || {}), colorTag } } };
+      }));
+    }, [getNodes, onPushHistory, setNodes]);
+
     return (
-      <div ref={reactFlowWrapper} className="flex-1 h-full relative" onDrop={onDrop} onDragOver={onDragOver} style={{ position: 'relative' }}>
+      <div
+        ref={reactFlowWrapper}
+        className="flex-1 h-full relative"
+        onDrop={onDrop}
+        onDragOver={onDragOver}
+        onClick={() => { if (contextMenu) setContextMenu(null); }}
+        style={{ position: 'relative' }}
+      >
         <ReactFlow
           nodes={nodes} edges={[]}
           onNodesChange={onNodesChange}
           onEdgesChange={() => {}} onConnect={() => {}}
+          onNodeContextMenu={(e, node) => {
+            e.preventDefault();
+            setNodes(nds => nds.map(n => ({ ...n, selected: n.id === node.id })));
+            setSelectedNodeId(node.id);
+            openContextMenuAt(e.clientX, e.clientY, node.id);
+          }}
+          onPaneContextMenu={(e) => {
+            e.preventDefault();
+            openContextMenuAt(e.clientX, e.clientY, null);
+          }}
+          onPaneClick={() => setContextMenu(null)}
           nodeTypes={nodeTypes} fitView colorMode="system"
         >
           <Background gap={24} size={1} color="hsl(var(--border) / 0.4)" />
           <Controls className="bg-card border border-border shadow-sm rounded-lg overflow-hidden" />
         </ReactFlow>
 
-        {/* Legend */}
-        <div className="absolute top-3 left-3 z-10 flex items-center gap-1.5 bg-card/90 border border-border rounded-lg px-3 py-1.5 shadow-sm backdrop-blur-sm">
-          <div className="w-5 h-5 rounded-full bg-foreground text-background flex items-center justify-center text-[9px] font-bold">1</div>
-          <span className="text-[10px] text-muted-foreground">Steps run in number order — set Step Number in each block</span>
+        {/* Legend + Search / Jump-to-Step */}
+        <div className="absolute top-3 left-3 z-10 flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 bg-card/90 border border-border rounded-lg px-2.5 py-1.5 shadow-sm backdrop-blur-sm">
+            <div className="w-5 h-5 rounded-full bg-foreground text-background flex items-center justify-center text-[9px] font-bold">1</div>
+            <span className="text-[10px] text-muted-foreground hidden xl:inline">Steps run in number order</span>
+          </div>
+
+          <div className="relative">
+            <div className="flex items-center gap-1.5 bg-card/95 border border-border rounded-lg px-2.5 py-1 shadow-sm backdrop-blur-sm">
+              <Search size={12} className="text-muted-foreground" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && searchMatches.length > 0) {
+                    jumpToNode(searchMatches[0]);
+                  } else if (e.key === 'Escape') {
+                    setSearchQuery('');
+                    e.currentTarget.blur();
+                  }
+                }}
+                placeholder="Jump #step, label, selector… (Ctrl+F)"
+                className="bg-transparent text-[11px] outline-none w-48 placeholder:text-muted-foreground/70"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="text-[10px] text-muted-foreground hover:text-foreground"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+            {searchQuery.trim() && (
+              <div className="absolute left-0 top-full mt-1 w-72 max-h-60 overflow-y-auto bg-card border border-border rounded-xl shadow-xl z-30 divide-y divide-border/50">
+                {searchMatches.length === 0 ? (
+                  <div className="px-3 py-2 text-[11px] text-muted-foreground">No matching blocks</div>
+                ) : (
+                  searchMatches.slice(0, 12).map(m => {
+                    const md = m.data as unknown as AutomationNodeData;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => { jumpToNode(m); setSearchQuery(''); }}
+                        className="w-full text-left px-3 py-2 hover:bg-muted/60 transition-colors flex items-center gap-2"
+                      >
+                        <span className="min-w-[20px] h-[20px] rounded-full bg-foreground text-background text-[10px] font-bold flex items-center justify-center">
+                          {md.sequence > 0 ? md.sequence : '?'}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[11px] font-medium truncate">{md.label}</div>
+                          <div className="text-[9px] text-muted-foreground font-mono truncate">
+                            {md.config?.selector || md.config?.url || md.config?.value || md.nodeType}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Top-right toolbar */}
-        <div className="absolute top-3 right-3 z-10 flex items-center gap-2">
+        <div className="absolute top-3 right-3 z-10 flex items-center gap-1.5">
+          {toastMsg && (
+            <span className="text-[11px] font-medium bg-foreground text-background px-2.5 py-1 rounded-lg shadow-sm">
+              {toastMsg}
+            </span>
+          )}
           {saved && (
             <span className="text-xs font-semibold text-green-600 dark:text-green-400 bg-green-500/10 px-3 py-1.5 rounded-lg flex items-center gap-1.5 border border-green-500/20">
               <CheckCircle2 size={13} /> Saved
             </span>
           )}
+          <div className="flex items-center bg-card border border-border rounded-lg shadow-sm overflow-hidden">
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              title="Undo (Ctrl+Z)"
+              className="px-2 py-1.5 hover:bg-muted/60 disabled:opacity-35 transition-colors border-r border-border"
+            >
+              <Undo2 size={13} />
+            </button>
+            <button
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              title="Redo (Ctrl+Y)"
+              className="px-2 py-1.5 hover:bg-muted/60 disabled:opacity-35 transition-colors"
+            >
+              <Redo2 size={13} />
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={autoArrangeGrid}
+            disabled={nodes.length === 0}
+            title="Auto-Arrange Grid"
+            className="flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 bg-card border border-border rounded-lg hover:bg-muted/50 disabled:opacity-50 transition-all shadow-sm"
+          >
+            <LayoutGrid size={13} /> <span className="hidden md:inline">Tidy</span>
+          </button>
           <button onClick={() => setJsonDialogOpen(true)} disabled={nodes.length === 0}
             className="flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 bg-card border border-border rounded-lg hover:bg-muted/50 disabled:opacity-50 transition-all shadow-sm">
             <Eye size={13} /> View JSON
           </button>
-          <button onClick={() => setSaveDialogOpen(true)} disabled={isSaving || saved || nodes.length === 0}
+          <button onClick={() => setSaveDialogOpen(true)} disabled={isSaving || nodes.length === 0}
             className="flex items-center gap-1.5 text-xs font-semibold px-4 py-1.5 bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 disabled:opacity-50 transition-all shadow-sm">
             {isSaving ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
             {isSaving ? 'Saving…' : workflowId ? 'Update Workflow' : 'Save Workflow'}
           </button>
         </div>
+
+        {/* Custom Right-Click Context Menu */}
+        {contextMenu && (
+          <div
+            onClick={e => e.stopPropagation()}
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            className="absolute z-40 w-52 bg-card border border-border rounded-xl shadow-2xl py-1.5 text-xs"
+          >
+            {contextMenu.nodeId ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => { onDuplicateNodes([contextMenu.nodeId!]); setContextMenu(null); }}
+                  className="w-full px-3 py-1.5 hover:bg-muted/70 flex items-center gap-2 text-left"
+                >
+                  <Copy size={13} className="text-muted-foreground" />
+                  <span className="flex-1">Duplicate Block</span>
+                  <span className="text-[10px] text-muted-foreground">Ctrl+D</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { copyNodes([contextMenu.nodeId!]); setContextMenu(null); }}
+                  className="w-full px-3 py-1.5 hover:bg-muted/70 flex items-center gap-2 text-left"
+                >
+                  <Copy size={13} className="text-muted-foreground" />
+                  <span className="flex-1">Copy (Cross-Workflow)</span>
+                  <span className="text-[10px] text-muted-foreground">Ctrl+C</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { cutNodes([contextMenu.nodeId!]); setContextMenu(null); }}
+                  className="w-full px-3 py-1.5 hover:bg-muted/70 flex items-center gap-2 text-left"
+                >
+                  <Scissors size={13} className="text-muted-foreground" />
+                  <span className="flex-1">Cut Block</span>
+                  <span className="text-[10px] text-muted-foreground">Ctrl+X</span>
+                </button>
+                <div className="my-1 border-t border-border/60" />
+                <div className="px-3 py-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">Color Tag</div>
+                  <div className="flex items-center gap-1.5">
+                    {([
+                      { id: 'default', cls: 'bg-muted border-border', title: 'None' },
+                      { id: 'emerald', cls: 'bg-emerald-500 border-emerald-600', title: 'Green' },
+                      { id: 'sky',     cls: 'bg-sky-500 border-sky-600', title: 'Blue' },
+                      { id: 'amber',   cls: 'bg-amber-500 border-amber-600', title: 'Amber' },
+                      { id: 'violet',  cls: 'bg-violet-500 border-violet-600', title: 'Purple' },
+                      { id: 'rose',    cls: 'bg-rose-500 border-rose-600', title: 'Red' },
+                    ] as const).map(sw => (
+                      <button
+                        key={sw.id}
+                        type="button"
+                        title={sw.title}
+                        onClick={() => { setNodeColorTag(contextMenu.nodeId!, sw.id); setContextMenu(null); }}
+                        className={`w-4 h-4 rounded-full border ${sw.cls} hover:scale-110 transition-transform`}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div className="my-1 border-t border-border/60" />
+                <button
+                  type="button"
+                  onClick={() => { deleteNodesById([contextMenu.nodeId!]); setContextMenu(null); }}
+                  className="w-full px-3 py-1.5 hover:bg-red-500/10 text-red-600 dark:text-red-400 flex items-center gap-2 text-left"
+                >
+                  <Trash2 size={13} />
+                  <span className="flex-1">Delete Block</span>
+                  <span className="text-[10px] opacity-70">Del</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={clipboardCount === 0}
+                  onClick={() => { pasteNodes({ x: contextMenu.flowX, y: contextMenu.flowY }); setContextMenu(null); }}
+                  className="w-full px-3 py-1.5 hover:bg-muted/70 disabled:opacity-40 flex items-center gap-2 text-left"
+                >
+                  <ClipboardPaste size={13} className="text-muted-foreground" />
+                  <span className="flex-1">Paste Here{clipboardCount > 0 ? ` (${clipboardCount})` : ''}</span>
+                  <span className="text-[10px] text-muted-foreground">Ctrl+V</span>
+                </button>
+                <div className="my-1 border-t border-border/60" />
+                <button
+                  type="button"
+                  onClick={() => { autoArrangeGrid(); setContextMenu(null); }}
+                  className="w-full px-3 py-1.5 hover:bg-muted/70 flex items-center gap-2 text-left"
+                >
+                  <LayoutGrid size={13} className="text-muted-foreground" />
+                  <span>Auto-Arrange Grid</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { fitView({ padding: 0.15, duration: 350 }); setContextMenu(null); }}
+                  className="w-full px-3 py-1.5 hover:bg-muted/70 flex items-center gap-2 text-left"
+                >
+                  <Maximize2 size={13} className="text-muted-foreground" />
+                  <span>Fit View</span>
+                </button>
+              </>
+            )}
+          </div>
+        )}
 
         {/* Empty state */}
         {nodes.length === 0 && (
@@ -2492,11 +3157,65 @@ import {
     const [selectedNodeId, setSelectedNodeId]               = useState<string | null>(null);
     const [availableColumns, setAvailableColumns]           = useState<string[]>([]);
     const [isLoading, setIsLoading]                         = useState(false); // Ab iski zaroorat nahi padegi
+    const [historyCounts, setHistoryCounts]                 = useState({ past: 0, future: 0 });
+    const pastRef                                           = useRef<Node[][]>([]);
+    const futureRef                                         = useRef<Node[][]>([]);
 
-    // 🔴 2. URL padhne ki zaroorat nahi, ID direct data se nikal lo
     const workflowId = initialData?._id || null;
 
     const selectedNode = nodes.find(n => n.id === selectedNodeId) ?? null;
+
+    const pushHistory = useCallback((snapshot: Node[]) => {
+      const cloned = JSON.parse(JSON.stringify(snapshot)) as Node[];
+      pastRef.current = [...pastRef.current.slice(-29), cloned];
+      futureRef.current = [];
+      setHistoryCounts({ past: pastRef.current.length, future: 0 });
+    }, []);
+
+    const handleUndo = useCallback(() => {
+      if (pastRef.current.length === 0) return;
+      const prev = pastRef.current[pastRef.current.length - 1];
+      pastRef.current = pastRef.current.slice(0, -1);
+      setNodes(cur => {
+        futureRef.current = [...futureRef.current.slice(-29), JSON.parse(JSON.stringify(cur)) as Node[]];
+        setHistoryCounts({ past: pastRef.current.length, future: futureRef.current.length });
+        return prev;
+      });
+    }, []);
+
+    const handleRedo = useCallback(() => {
+      if (futureRef.current.length === 0) return;
+      const next = futureRef.current[futureRef.current.length - 1];
+      futureRef.current = futureRef.current.slice(0, -1);
+      setNodes(cur => {
+        pastRef.current = [...pastRef.current.slice(-29), JSON.parse(JSON.stringify(cur)) as Node[]];
+        setHistoryCounts({ past: pastRef.current.length, future: futureRef.current.length });
+        return next;
+      });
+    }, []);
+
+    const duplicateNodes = useCallback((targetIds: string[]) => {
+      if (targetIds.length === 0) return;
+      setNodes(cur => {
+        const sources = cur.filter(n => targetIds.includes(n.id));
+        if (sources.length === 0) return cur;
+        pushHistory(cur);
+        const clones: Node[] = sources.map((src, idx) => {
+          const clonedData = JSON.parse(JSON.stringify(src.data || {}));
+          clonedData.sequence = 0; // Unnumbered clone so existing step numbering is untouched
+          clonedData.status = 'idle';
+          return {
+            ...src,
+            id: getId(),
+            position: { x: src.position.x + 36 + idx * 12, y: src.position.y + 36 + idx * 12 },
+            data: clonedData,
+            selected: idx === 0,
+          };
+        });
+        if (clones[0]) setSelectedNodeId(clones[0].id);
+        return [...cur.map(n => ({ ...n, selected: false })), ...clones];
+      });
+    }, [pushHistory]);
 
     const updateNodeData = (id: string, patch: Partial<AutomationNodeData>) => {
       setNodes(nds => {
@@ -2584,6 +3303,12 @@ import {
               workflowId={workflowId}
               initialName={workflowName}
               initialDesc={workflowDesc}
+              onPushHistory={pushHistory}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              canUndo={historyCounts.past > 0}
+              canRedo={historyCounts.future > 0}
+              onDuplicateNodes={duplicateNodes}
             />
             <ConfigPanel
               nodes={nodes}
@@ -2591,6 +3316,7 @@ import {
               updateNodeData={updateNodeData}
               availableColumns={availableColumns}
               setAvailableColumns={setAvailableColumns}
+              onDuplicateNode={id => duplicateNodes([id])}
             />
           </ReactFlowProvider>
         </div>
