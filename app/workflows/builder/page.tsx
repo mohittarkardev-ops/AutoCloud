@@ -25,7 +25,7 @@ export default async function WorkflowBuilderPage({
       <Sidebar />
 
       {/* 🔴 FIX 2: Changed 'overflow-hidden' to 'overflow-y-auto' so you can scroll down when zoomed in! */}
-      <main className="flex-1 flex flex-col p-4 sm:p-6 lg:p-8 h-full overflow-y-auto w-full">
+      <main className="flex-1 min-w-0 flex flex-col p-3 sm:p-5 lg:p-6 h-full overflow-y-auto w-full">
         <header className="flex justify-between items-center mb-4 lg:mb-6 shrink-0">
           <div>
             <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground">

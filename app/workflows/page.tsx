@@ -24,10 +24,10 @@ export default async function WorkflowsListPage() {
       {/* Shared Global Sidebar */}
       <Sidebar />
 
-      <main className="flex-1 p-6 lg:p-10 max-w-7xl mx-auto w-full">
+      <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-10 max-w-7xl mx-auto w-full">
         
         {/* Header Section */}
-        <header className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-8">
+        <header className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6 lg:mb-8">
           <div>
             <h2 className="text-3xl font-extrabold tracking-tight mb-1.5">Workflows</h2>
             <p className="text-muted-foreground font-medium text-sm">
@@ -35,7 +35,7 @@ export default async function WorkflowsListPage() {
             </p>
           </div>
           
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 flex-wrap">
             <div className="hidden md:flex items-center gap-2 bg-muted/40 px-4 py-2 rounded-xl border border-border/50">
               <Network size={16} className="text-muted-foreground" />
               <span className="text-sm font-bold">{workflows.length} Total Blueprints</span>

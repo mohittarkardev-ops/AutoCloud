@@ -20,6 +20,7 @@ interface TaskBuilderClientProps {
 export function TaskBuilderClient({ approvedNodes, dbWorkflows, deviceGroups = [] }: TaskBuilderClientProps) {
   const [activeTab, setActiveTab] = useState<'nodes' | 'groups'>('nodes');
   const [searchTerm, setSearchTerm] = useState("");
+  const [wfSearch, setWfSearch] = useState("");
   
   // Selection States
   const [selectedNodes, setSelectedNodes] = useState<string[]>([]);
@@ -55,6 +56,15 @@ export function TaskBuilderClient({ approvedNodes, dbWorkflows, deviceGroups = [
       group.description?.toLowerCase().includes(term)
     );
   }, [deviceGroups, searchTerm]);
+
+  const filteredWorkflows = useMemo(() => {
+    const term = wfSearch.trim().toLowerCase();
+    if (!term) return dbWorkflows;
+    return dbWorkflows.filter(w =>
+      w.name?.toLowerCase().includes(term) ||
+      w.description?.toLowerCase().includes(term)
+    );
+  }, [dbWorkflows, wfSearch]);
 
   // 🔴 NAYA: Pagination Calculations
   const totalPages = Math.ceil(filteredNodes.length / itemsPerPage);
@@ -146,10 +156,10 @@ export function TaskBuilderClient({ approvedNodes, dbWorkflows, deviceGroups = [
   };
 
   return (
-    <div className="grid lg:grid-cols-5 gap-8">
+    <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
       
       {/* LEFT PANEL: Target Selection */}
-      <div className="lg:col-span-3 flex flex-col border rounded-lg overflow-hidden bg-card shadow-sm">
+      <div className="lg:col-span-3 min-w-0 flex flex-col border rounded-lg overflow-hidden bg-card shadow-sm">
         <div className="p-4 border-b bg-muted/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h3 className="font-semibold">Target Assignments</h3>
@@ -184,7 +194,8 @@ export function TaskBuilderClient({ approvedNodes, dbWorkflows, deviceGroups = [
           </div>
         </div>
 
-        <ScrollArea className="h-[500px]">
+        <ScrollArea className="h-[340px] sm:h-[420px] lg:h-[480px]">
+          <div className="overflow-x-auto">
           <Table>
             <TableHeader className="sticky top-0 bg-card z-10 shadow-sm">
               <TableRow>
@@ -269,6 +280,7 @@ export function TaskBuilderClient({ approvedNodes, dbWorkflows, deviceGroups = [
               )}
             </TableBody>
           </Table>
+          </div>
         </ScrollArea>
         
         {/* 🔴 NAYA: Pagination Controls for Nodes */}
@@ -301,39 +313,49 @@ export function TaskBuilderClient({ approvedNodes, dbWorkflows, deviceGroups = [
       </div>
 
       {/* RIGHT PANEL: Workflow Selection & Deploy */}
-      <div className="lg:col-span-2 flex flex-col gap-6">
-        <div className="flex-1 flex flex-col">
-          <div className="flex items-center justify-between mb-4">
+      <div className="lg:col-span-2 min-w-0 flex flex-col gap-5">
+        <div className="flex-1 min-w-0 flex flex-col">
+          <div className="flex items-center justify-between gap-2 mb-3">
              <h3 className="font-semibold">Select Blueprint</h3>
-             <Link href="/workflows/builder" className="text-xs text-primary hover:underline flex items-center gap-1">
+             <Link href="/workflows/builder" className="text-xs text-primary hover:underline flex items-center gap-1 shrink-0">
                 <ExternalLink size={12}/> Create New
              </Link>
           </div>
+
+          <div className="relative mb-3">
+            <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+            <Input
+              placeholder="Search workflows..."
+              className="pl-8 h-9 text-sm bg-background"
+              value={wfSearch}
+              onChange={(e) => setWfSearch(e.target.value)}
+            />
+          </div>
           
-          <ScrollArea className="h-[400px] pr-4">
-            <div className="grid gap-3">
-              {dbWorkflows.length === 0 ? (
+          <ScrollArea className="h-[280px] sm:h-[340px] lg:h-[380px] pr-2">
+            <div className="grid gap-2.5">
+              {filteredWorkflows.length === 0 ? (
                 <div className="text-center p-8 border border-dashed rounded-lg bg-muted/10 text-muted-foreground">
                    <Network className="w-8 h-8 mx-auto mb-2 opacity-20" />
-                   <p className="text-sm font-medium">No workflows found.</p>
+                   <p className="text-sm font-medium">{wfSearch ? "No matching workflows." : "No workflows found."}</p>
                    <p className="text-xs mt-1">Design one in the Visual Builder first.</p>
                 </div>
               ) : (
-                dbWorkflows.map(wf => (
+                filteredWorkflows.map(wf => (
                   <Card 
                     key={wf._id} 
-                    className={`cursor-pointer transition-all ${selectedTask === wf._id ? 'border-primary ring-1 ring-primary bg-primary/5' : 'hover:border-primary/50 shadow-none'}`}
+                    className={`cursor-pointer transition-all min-w-0 ${selectedTask === wf._id ? 'border-primary ring-1 ring-primary bg-primary/5' : 'hover:border-primary/50 shadow-none'}`}
                     onClick={() => setSelectedTask(wf._id)}
                   >
-                    <CardHeader className="p-4 pb-2 flex flex-row items-center gap-3 space-y-0">
-                      <Network className={`w-5 h-5 ${selectedTask === wf._id ? 'text-primary' : 'text-muted-foreground'}`} />
-                      <div className="flex-1 overflow-hidden">
+                    <CardHeader className="p-3.5 pb-1.5 flex flex-row items-center gap-2.5 space-y-0">
+                      <Network className={`w-4 h-4 shrink-0 ${selectedTask === wf._id ? 'text-primary' : 'text-muted-foreground'}`} />
+                      <div className="flex-1 min-w-0">
                         <CardTitle className="text-sm font-semibold truncate">{wf.name}</CardTitle>
                       </div>
                     </CardHeader>
-                    <CardContent className="p-4 pt-0">
-                      <CardDescription className="text-xs ml-8 line-clamp-2">{wf.description || "No description provided."}</CardDescription>
-                      <div className="ml-8 mt-2 inline-flex items-center px-2 py-0.5 rounded text-[10px] bg-background font-medium text-muted-foreground border">
+                    <CardContent className="p-3.5 pt-0">
+                      <CardDescription className="text-xs ml-6.5 line-clamp-2">{wf.description || "No description provided."}</CardDescription>
+                      <div className="ml-6.5 mt-2 inline-flex items-center px-2 py-0.5 rounded text-[10px] bg-background font-medium text-muted-foreground border">
                          {wf.nodesCount} Action Blocks
                       </div>
                     </CardContent>

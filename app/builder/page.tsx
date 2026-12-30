@@ -48,11 +48,11 @@ export default async function BuilderPage() {
       
       <Sidebar />
 
-      <main className="flex-1 p-8 lg:p-12 max-w-7xl mx-auto w-full">
+      <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-10 max-w-7xl mx-auto w-full">
         
-        <header className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-10">
+        <header className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6 lg:mb-8">
           <div>
-            <h2 className="text-4xl font-extrabold tracking-tight mb-2">Assign Tasks</h2>
+            <h2 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight mb-1.5">Assign Tasks</h2>
             <p className="text-muted-foreground font-medium">Deploy your saved workflows to authorized nodes or device groups.</p>
           </div>
           
@@ -80,8 +80,8 @@ export default async function BuilderPage() {
           </div>
         </header>
 
-        <Card className="border-none shadow-sm bg-card/60 backdrop-blur-sm overflow-hidden">
-           <CardContent className="p-6 md:p-8">
+        <Card className="border border-border/50 shadow-sm bg-card/60 backdrop-blur-sm overflow-hidden">
+           <CardContent className="p-4 sm:p-6">
               {/* Passed deviceGroups as a new prop */}
               <TaskBuilderClient 
                 approvedNodes={serializedNodes} 

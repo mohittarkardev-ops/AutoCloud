@@ -806,8 +806,9 @@ import {
   // 🟢 यहाँ तक
     const [showPresets, setShowPresets] = useState(false);
     const [recordingKey, setRecordingKey] = useState(false);
+    const recordInputRef = useRef<HTMLInputElement>(null);
 
-    const formatRecordedKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    const formatNativeKeyEvent = (e: KeyboardEvent) => {
       const modOnly = ['Control', 'Shift', 'Alt', 'Meta'].includes(e.key);
       if (modOnly) return null;
       const parts: string[] = [];
@@ -821,7 +822,18 @@ import {
         Home: 'HOME', End: 'END', PageUp: 'PAGEUP', PageDown: 'PAGEDOWN',
         ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
       };
-      const main = kMap[e.key] || (e.key.length === 1 ? e.key.toUpperCase() : e.key.toUpperCase());
+      // When Ctrl/Alt is held, e.key can be a control char on some layouts; fallback to e.code
+      let rawKey = e.key;
+      if (e.code?.startsWith('Key') && e.code.length === 4) {
+        rawKey = e.code.slice(3);
+      } else if (e.code?.startsWith('Digit') && e.code.length === 6) {
+        rawKey = e.code.slice(5);
+      } else if (e.code === 'Minus' || e.code === 'NumpadSubtract') {
+        rawKey = '-';
+      } else if (e.code === 'Equal' || e.code === 'NumpadAdd') {
+        rawKey = e.shiftKey ? '+' : '=';
+      }
+      const main = kMap[rawKey] || rawKey.toUpperCase();
       parts.push(main);
       return parts.join('+');
     };
@@ -830,10 +842,28 @@ import {
     // 🔴 THE FIX: Dependency list mein sirf ID rakhi hai.
     // Ab React Flow aapke typing ke beech mein kabhi tang nahi aadayega!
     useEffect(() => {
+      setRecordingKey(false);
       if (selectedNode) {
         setLocalSeq((selectedNode.data as unknown as AutomationNodeData).sequence || '');
       }
     }, [selectedNode?.id]);
+
+    useEffect(() => {
+      if (!recordingKey || !selectedNode) return;
+      const onCaptureKeyDown = (e: KeyboardEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        const combo = formatNativeKeyEvent(e);
+        if (combo) {
+          const curCfg = (selectedNode.data as unknown as AutomationNodeData).config || {};
+          updateNodeData(selectedNode.id, { config: { ...curCfg, value: combo } });
+          setRecordingKey(false);
+        }
+      };
+      window.addEventListener('keydown', onCaptureKeyDown, { capture: true });
+      return () => window.removeEventListener('keydown', onCaptureKeyDown, { capture: true });
+    }, [recordingKey, selectedNode?.id]);
 
     if (!selectedNode) {
       return (
@@ -922,7 +952,7 @@ import {
     };
 
     return (
-      <aside className="w-[300px] border-l bg-card flex flex-col h-full overflow-hidden flex-shrink-0">
+      <aside className="w-[265px] xl:w-[300px] border-l bg-card flex flex-col h-full overflow-hidden flex-shrink-0">
         {/* Header */}
         <div className={`px-4 py-3 border-b flex items-center gap-2.5 flex-shrink-0 ${s.header}`}>
           <div className={`w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 ${s.icon}`}>
@@ -1620,21 +1650,11 @@ import {
               <Field label="Key or Combination" hint="Click Record and press any key/combo (e.g. CTRL+A, CTRL+-, ENTER)">
                 <div className="flex gap-1.5">
                   <input
+                    ref={recordInputRef}
                     type="text"
                     value={recordingKey ? 'Press any key / combo now…' : (cfg.value || 'ENTER')}
                     readOnly={recordingKey}
                     onChange={e => updateCfg('value', e.target.value.toUpperCase())}
-                    onBlur={() => setRecordingKey(false)}
-                    onKeyDown={e => {
-                      if (!recordingKey) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      const combo = formatRecordedKey(e);
-                      if (combo) {
-                        updateCfg('value', combo);
-                        setRecordingKey(false);
-                      }
-                    }}
                     placeholder="e.g. ENTER or CTRL+SHIFT+T"
                     className={`cp-input font-mono text-[11px] flex-1 ${
                       recordingKey ? 'ring-2 ring-emerald-500 bg-emerald-50/60 text-emerald-700 font-semibold' : ''
@@ -1642,14 +1662,18 @@ import {
                   />
                   <button
                     type="button"
-                    onClick={() => setRecordingKey(v => !v)}
+                    onClick={() => {
+                      const next = !recordingKey;
+                      setRecordingKey(next);
+                      if (next) setTimeout(() => recordInputRef.current?.focus(), 0);
+                    }}
                     className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition shrink-0 ${
                       recordingKey
                         ? 'bg-emerald-600 text-white border-emerald-600'
                         : 'bg-muted/60 hover:bg-muted text-foreground border-border'
                     }`}
                   >
-                    {recordingKey ? 'Listening…' : 'Record'}
+                    {recordingKey ? 'Cancel' : 'Record'}
                   </button>
                 </div>
                 <div className="flex flex-wrap gap-1 mt-1.5">
@@ -2700,7 +2724,7 @@ import {
     return (
       <div
         ref={reactFlowWrapper}
-        className="flex-1 h-full relative"
+        className="flex-1 min-w-0 h-full relative"
         onDrop={onDrop}
         onDragOver={onDragOver}
         onClick={() => { if (contextMenu) setContextMenu(null); }}
@@ -2750,8 +2774,8 @@ import {
                     e.currentTarget.blur();
                   }
                 }}
-                placeholder="Jump #step, label, selector… (Ctrl+F)"
-                className="bg-transparent text-[11px] outline-none w-48 placeholder:text-muted-foreground/70"
+                placeholder="Jump #step, label… (Ctrl+F)"
+                className="bg-transparent text-[11px] outline-none w-36 xl:w-48 placeholder:text-muted-foreground/70"
               />
               {searchQuery && (
                 <button
