@@ -586,6 +586,44 @@ export async function purgeOlderThan(
   return deleted
 }
 
+export async function purgeOlderThanMinutes(
+  mailbox: MailboxConfig,
+  minutes: number,
+  role: 'inbox' | 'archive' | 'junk' | 'trash' = 'inbox',
+  maxBatches = 10
+): Promise<{ deleted: number; hasMore: boolean }> {
+  const jmapMailboxes = await getJmapMailboxes(mailbox)
+  const targetBox = findMailboxByRole(jmapMailboxes, role)
+  if (!targetBox) return { deleted: 0, hasMore: false }
+
+  const filter: Record<string, unknown> = { inMailbox: targetBox.id }
+  if (minutes > 0) {
+    filter.before = new Date(Date.now() - minutes * 60 * 1000).toISOString()
+  }
+
+  let deleted = 0
+  let hasMore = false
+  for (let batch = 0; batch < maxBatches; batch++) {
+    const { methodResponses } = await callJmap(mailbox, [
+      ['Email/query', { filter, limit: JMAP_MAX_SET }, 'q1'],
+    ])
+    const ids = (methodResponses.find((r) => r[2] === 'q1')?.[1]?.ids as string[] | undefined) || []
+    if (!ids.length) {
+      hasMore = false
+      break
+    }
+
+    await callJmap(mailbox, [['Email/set', { destroy: ids }, 's1']])
+    deleted += ids.length
+    if (ids.length < JMAP_MAX_SET) {
+      hasMore = false
+      break
+    }
+    hasMore = batch === maxBatches - 1
+  }
+  return { deleted, hasMore }
+}
+
 export async function openStalwartEventStream(mailbox?: MailboxConfig | null): Promise<Response> {
   const session = await fetchJmapSession(mailbox)
   if (!session.eventSourceUrl) {

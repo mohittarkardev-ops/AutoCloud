@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { purgeUsedOtpEmails } from '@/lib/mail/liveFeed'
-import { requireEmailSession } from '@/lib/mail/permissions'
+import { listMailboxes, requireEmailSession } from '@/lib/mail/permissions'
+import { isStalwartConfigured, purgeOlderThanMinutes } from '@/lib/mail/stalwart'
 
 function isLocalLoopback(ip: string): boolean {
   const clean = ip.split(',')[0]?.trim().toLowerCase() || ''
@@ -40,8 +41,36 @@ async function handleCleanup(req: Request) {
   }
   const url = new URL(req.url)
   const mins = Math.max(1, Number(url.searchParams.get('minutes') || 5) || 5)
+  const maxAgeHours = url.searchParams.has('maxAgeHours')
+    ? Math.max(0, Number(url.searchParams.get('maxAgeHours')) || 0)
+    : 24
+  const batches = Math.min(20, Math.max(1, Number(url.searchParams.get('batches') || 4) || 4))
+  const purgeAll = url.searchParams.get('purgeAll') === '1'
+
   const result = await purgeUsedOtpEmails(mins)
-  return NextResponse.json({ success: true, minutes: mins, ...result })
+
+  let oldDeleted = 0
+  let hasMore = false
+  if ((maxAgeHours > 0 || purgeAll) && isStalwartConfigured()) {
+    const mailboxes = (await listMailboxes()).filter((m) => m.active)
+    const olderMinutes = purgeAll ? 0 : Math.round(maxAgeHours * 60)
+    for (const mb of mailboxes) {
+      for (const role of ['inbox', 'trash', 'junk'] as const) {
+        const res = await purgeOlderThanMinutes(mb, olderMinutes, role, batches)
+        oldDeleted += res.deleted
+        if (res.hasMore) hasMore = true
+      }
+    }
+  }
+
+  return NextResponse.json({
+    success: true,
+    minutes: mins,
+    ...result,
+    maxAgeHours,
+    oldDeleted,
+    hasMore,
+  })
 }
 
 export async function GET(req: Request) {
