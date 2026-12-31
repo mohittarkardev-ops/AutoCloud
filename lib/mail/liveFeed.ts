@@ -96,9 +96,9 @@ function extractOtp(text: string): string | null {
   }
   const m =
     text.match(/Use OTP\s+(\d{4,8})/i) ||
-    text.match(/(\d{4,8})\s*[\r\n]+\s*Valid for/i) ||
-    text.match(/(?:one-time password\s*\(OTP\)\s*below\.?|OTP\s*below\.?)\s*[\r\n]+\s*(\d{4,8})/i) ||
-    text.match(/\b(\d{4,8})\b\s*[\r\n]+\s*Your OTP is valid/i) ||
+    text.match(/(\d{4,8})\s+Valid for/i) ||
+    text.match(/(?:one-time password\s*\(OTP\)\s*below\.?|OTP\s*below\.?)\s+(\d{4,8})\b/i) ||
+    text.match(/\b(\d{4,8})\b\s+Your OTP is valid/i) ||
     text.match(/(?:Your|the)\s+(?:OTP|One[- ]Time Password|verification code)\s*(?:is|:)\s*(\d{4,8})/i)
   return m ? m[1] : null
 }
@@ -195,7 +195,7 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
 
         for (const detail of details) {
           seenIds.add(`${mbId}:${detail.id}`)
-          const plain = `${detail.subject}\n${detail.textBody || detail.htmlBody.replace(/<[^>]+>/g, ' ')}`
+          const plain = `${detail.subject}\n${detail.textBody || detail.htmlBody.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ')}`
           const fromTo = extractRegistrationFromTo(detail.to)
           const reg = extractRegistrationNo(plain) || fromTo.reg
           if (!reg) continue

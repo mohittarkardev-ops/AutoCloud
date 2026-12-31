@@ -19,9 +19,9 @@ function extractOtp(text: string, customRegex?: string): string | null {
   }
   const m =
     text.match(/Use OTP\s+(\d{4,8})/i) ||
-    text.match(/(\d{4,8})\s*[\r\n]+\s*Valid for/i) ||
-    text.match(/(?:one-time password\s*\(OTP\)\s*below\.?|OTP\s*below\.?)\s*[\r\n]+\s*(\d{4,8})/i) ||
-    text.match(/\b(\d{4,8})\b\s*[\r\n]+\s*Your OTP is valid/i) ||
+    text.match(/(\d{4,8})\s+Valid for/i) ||
+    text.match(/(?:one-time password\s*\(OTP\)\s*below\.?|OTP\s*below\.?)\s+(\d{4,8})\b/i) ||
+    text.match(/\b(\d{4,8})\b\s+Your OTP is valid/i) ||
     text.match(/(?:Your|the)\s+(?:OTP|One[- ]Time Password|verification code)\s*(?:is|:)\s*(\d{4,8})/i)
   return m?.[1] || null
 }
@@ -194,7 +194,7 @@ async function handleLookup(req: Request, params: {
     const detail = await getEmailById(mb, item.id)
     if (!detail) continue
 
-    const plain = `${detail.subject}\n${detail.textBody || detail.htmlBody.replace(/<[^>]+>/g, ' ')}`
+    const plain = `${detail.subject}\n${detail.textBody || detail.htmlBody.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ')}`
 
     if (params.extract === 'otp') {
       const otp = extractOtp(plain, params.regex)
