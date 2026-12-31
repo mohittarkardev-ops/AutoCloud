@@ -2,13 +2,23 @@ import { NextResponse } from 'next/server'
 import { purgeUsedOtpEmails } from '@/lib/mail/liveFeed'
 import { requireEmailSession } from '@/lib/mail/permissions'
 
+function isLocalLoopback(ip: string): boolean {
+  const clean = ip.split(',')[0]?.trim().toLowerCase() || ''
+  return !clean || clean === '127.0.0.1' || clean === '::1' || clean === '::ffff:127.0.0.1'
+}
+
 function isLocalOrApiKey(req: Request): boolean {
   const host = (req.headers.get('host') || '').toLowerCase()
   const fwd = (req.headers.get('x-forwarded-for') || '').trim()
-  if (!fwd && (host.startsWith('127.0.0.1') || host.startsWith('localhost'))) {
+  const fwdHost = (req.headers.get('x-forwarded-host') || '').trim()
+  if (
+    !fwdHost &&
+    isLocalLoopback(fwd) &&
+    (host.startsWith('127.0.0.1') || host.startsWith('localhost'))
+  ) {
     return true
   }
-  const key = (process.env.AUTOCLOUD_MAIL_API_KEY || '').trim()
+  const key = (process.env.MAIL_API_KEY || process.env.AUTOCLOUD_MAIL_API_KEY || '').trim()
   const provided = (req.headers.get('x-api-key') || '').trim()
   return Boolean(key && provided && key === provided)
 }
