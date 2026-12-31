@@ -18,9 +18,10 @@ const EMPTY_COUNTS: LiveFeedCounts = {
   otp_active: 0,
   link_received: 0,
   otp_used: 0,
+  expired: 0,
 }
 
-type StatusFilter = 'all' | 'otp_active' | 'link_received' | 'otp_used'
+type StatusFilter = 'all' | 'otp_active' | 'link_received' | 'otp_used' | 'expired'
 
 export default function LiveOtpFeedClient() {
   const [rows, setRows] = useState<LiveFeedRow[]>([])
@@ -236,6 +237,9 @@ export default function LiveOtpFeedClient() {
               { key: 'otp_active', label: '● OTP Active', count: counts.otp_active },
               { key: 'link_received', label: 'Link Received', count: counts.link_received },
               { key: 'otp_used', label: '✓ OTP Used', count: counts.otp_used },
+              ...(counts.expired > 0 || statusFilter === 'expired'
+                ? [{ key: 'expired' as StatusFilter, label: 'Expired', count: counts.expired }]
+                : []),
             ] as Array<{ key: StatusFilter; label: string; count: number }>
           ).map((tab) => {
             const active = statusFilter === tab.key
@@ -324,11 +328,12 @@ export default function LiveOtpFeedClient() {
               ) : (
                 rows.map((row) => {
                   const expiresAtMs = row.otpExpiresAt ? new Date(row.otpExpiresAt).getTime() : 0
+                  const isUsed = row.status === 'otp_used'
                   const remainingSec =
-                    row.otp && expiresAtMs > nowMs
+                    !isUsed && row.otp && expiresAtMs > nowMs
                       ? Math.ceil((expiresAtMs - nowMs) / 1000)
                       : 0
-                  const activeOtp = remainingSec > 0 ? row.otp : null
+                  const activeOtp = !isUsed && remainingSec > 0 ? row.otp : null
 
                   return (
                     <tr key={row.id} className="hover:bg-muted/30 transition">
@@ -400,7 +405,9 @@ export default function LiveOtpFeedClient() {
                       </td>
 
                       <td className="py-3 px-5 whitespace-nowrap">
-                        {activeOtp ? (
+                        {isUsed ? (
+                          <span className="text-xs font-medium text-[#1F8A5B]">Used</span>
+                        ) : activeOtp ? (
                           <div className="inline-flex items-center gap-2">
                             <button
                               type="button"

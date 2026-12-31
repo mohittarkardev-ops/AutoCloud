@@ -31,6 +31,7 @@ export interface LiveFeedCounts {
   otp_active: number
   link_received: number
   otp_used: number
+  expired: number
 }
 
 let lastSyncAt = 0
@@ -367,19 +368,20 @@ export async function getLiveFeedPage(params: {
   const limit = Math.min(200, Math.max(10, params.limit ?? 50))
   const skip = (page - 1) * limit
 
-  const [docs, total, allCount, activeCount, linkCount, usedCount] = await Promise.all([
+  const [docs, total, allCount, activeCount, linkCount, usedCount, expiredCount] = await Promise.all([
     col.find(queryFilter).sort({ updatedAt: -1 }).skip(skip).limit(limit).toArray(),
     col.countDocuments(queryFilter),
     col.countDocuments(baseFilter),
-    col.countDocuments({ ...baseFilter, status: 'otp_active' }),
+    col.countDocuments({ ...baseFilter, status: 'otp_active', otpExpiresAt: { $gt: now } }),
     col.countDocuments({ ...baseFilter, status: 'link_received' }),
     col.countDocuments({ ...baseFilter, status: 'otp_used' }),
+    col.countDocuments({ ...baseFilter, status: 'expired' }),
   ])
 
   const rows: LiveFeedRow[] = docs.map((d) => {
-    const hasActiveOtp = Boolean(
-      d.otp && d.otpExpiresAt && new Date(d.otpExpiresAt).getTime() > now.getTime()
-    )
+    const hasActiveOtp =
+      d.status !== 'otp_used' &&
+      Boolean(d.otp && d.otpExpiresAt && new Date(d.otpExpiresAt).getTime() > now.getTime())
     let status: LiveFeedStatus = (d.status as LiveFeedStatus) || 'link_received'
     if (d.status === 'otp_used') status = 'otp_used'
     else if (hasActiveOtp) status = 'otp_active'
@@ -410,6 +412,7 @@ export async function getLiveFeedPage(params: {
       otp_active: activeCount,
       link_received: linkCount,
       otp_used: usedCount,
+      expired: expiredCount,
     },
   }
 }
@@ -470,7 +473,15 @@ export async function markOtpUsed(registrationNo: string): Promise<void> {
   const db = client.db(DB_NAME)
   await db.collection(FEED_COLLECTION).updateOne(
     { registrationNo: registrationNo.trim().toUpperCase() },
-    { $set: { status: 'otp_used', otpUsedAt: new Date(), updatedAt: new Date() } }
+    {
+      $set: {
+        status: 'otp_used',
+        otp: null,
+        otpExpiresAt: null,
+        otpUsedAt: new Date(),
+        updatedAt: new Date(),
+      },
+    }
   )
 }
 
