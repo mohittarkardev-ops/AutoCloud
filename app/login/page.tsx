@@ -1,7 +1,7 @@
 // web-dashboard/app/login/page.tsx
 'use client'
 
-import { useState, useTransition } from 'react'
+import { useEffect, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -13,8 +13,16 @@ export default function LoginPage() {
   const [mode, setMode] = useState<'admin' | 'employee'>('admin')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
+  const [idleNotice, setIdleNotice] = useState(false)
   const [isPending, startTransition] = useTransition()
   const router = useRouter()
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search)
+      setIdleNotice(sp.get('reason') === 'idle')
+    }
+  }, [])
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault()
@@ -97,6 +105,12 @@ export default function LoginPage() {
                 required
               />
             </div>
+
+            {idleNotice && !error && (
+              <div className="flex items-center gap-2 text-sm text-amber-700 bg-amber-50 p-3 rounded-md">
+                <Lock className="w-4 h-4 shrink-0" /> You were logged out automatically due to inactivity.
+              </div>
+            )}
 
             {error && (
               <div className="flex items-center gap-2 text-sm text-red-500 bg-red-50 p-3 rounded-md">

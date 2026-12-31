@@ -1,6 +1,7 @@
 // web-dashboard/app/layout.tsx
 import type { Metadata } from "next";
 import { Plus_Jakarta_Sans } from "next/font/google";
+import { SessionIdleGuard } from "@/components/SessionIdleGuard";
 import "./globals.css";
 
 // Plus Jakarta Sans (design.md typography)
@@ -25,6 +26,7 @@ export default function RootLayout({
     <html lang="en"> 
       <body className={`${inter.className} antialiased bg-background text-foreground`}>
         {children}
+        <SessionIdleGuard />
       </body>
     </html>
   );

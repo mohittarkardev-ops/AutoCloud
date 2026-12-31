@@ -47,8 +47,9 @@ export async function login(password: string, mode: 'admin' | 'employee' = 'admi
       cookieStore.delete('admin_session')
       cookieStore.set('mail_session', 'authenticated', {
         httpOnly: true,
+        sameSite: 'lax',
         secure: false,
-        maxAge: 60 * 60 * 24 * 7,
+        maxAge: 60 * 60 * 12,
         path: '/',
       })
       return { success: true, role: 'employee' as const, redirectTo: '/live-feed' }
@@ -67,8 +68,9 @@ export async function login(password: string, mode: 'admin' | 'employee' = 'admi
       cookieStore.delete('mail_session')
       cookieStore.set('admin_session', 'authenticated', {
         httpOnly: true,
+        sameSite: 'lax',
         secure: false,
-        maxAge: 60 * 60 * 24 * 7,
+        maxAge: 60 * 60 * 12,
         path: '/',
       })
       return { success: true, role: 'admin' as const, redirectTo: '/' }

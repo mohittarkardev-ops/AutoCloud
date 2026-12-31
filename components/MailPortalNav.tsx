@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { LogOut, Mail, ShieldCheck, Zap } from 'lucide-react'
 import { logout } from '@/app/actions/auth'
+import { broadcastLogout } from '@/components/SessionIdleGuard'
 
 export function MailPortalNav() {
   const pathname = usePathname()
@@ -11,6 +12,7 @@ export function MailPortalNav() {
 
   const handleLogout = async () => {
     await logout()
+    broadcastLogout()
     router.push('/login')
     router.refresh()
   }

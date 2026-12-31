@@ -1,12 +1,14 @@
 'use client'
 
-import { usePathname } from 'next/navigation'
-import { 
-  LayoutDashboard, MonitorSmartphone, PlayCircle, 
-  Settings, Network, ShieldCheck, Layers, Mail, Zap 
+import { usePathname, useRouter } from 'next/navigation'
+import {
+  LayoutDashboard, MonitorSmartphone, PlayCircle,
+  Settings, Network, ShieldCheck, Layers, Mail, Zap, LogOut
 } from "lucide-react"
 import Link from "next/link"
 import { cn } from "@/lib/utils"
+import { logout } from "@/app/actions/auth"
+import { broadcastLogout } from "@/components/SessionIdleGuard"
 
 const navItems = [
   { name: 'Overview', href: '/', icon: LayoutDashboard },
@@ -49,6 +51,14 @@ function NavLink({
 
 export function Sidebar() {
   const pathname = usePathname()
+  const router = useRouter()
+
+  const handleLogout = async () => {
+    await logout()
+    broadcastLogout()
+    router.replace('/login')
+    router.refresh()
+  }
   const settingsActive = pathname.startsWith('/settings')
 
   return (
@@ -93,6 +103,15 @@ export function Sidebar() {
           <p className="text-sm font-medium truncate">Admin Panel</p>
           <p className="text-xs text-white/60">v2.1.0-stable</p>
         </div>
+
+        <button
+          type="button"
+          onClick={handleLogout}
+          className="mt-2.5 w-full flex items-center justify-center gap-2 px-4 py-2 rounded-full bg-white/10 hover:bg-red-500/80 text-white/90 hover:text-white text-xs font-medium transition-colors"
+        >
+          <LogOut size={14} />
+          Logout
+        </button>
       </div>
     </aside>
   )
