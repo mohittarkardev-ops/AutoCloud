@@ -194,7 +194,8 @@ async function handleLookup(req: Request, params: {
     const detail = await getEmailById(mb, item.id)
     if (!detail) continue
 
-    const plain = `${detail.subject}\n${detail.textBody || detail.htmlBody.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ')}`
+    const rawBody = detail.textBody || detail.htmlBody || ''
+    const plain = `${detail.subject}\n${rawBody.replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ')}`
 
     if (params.extract === 'otp') {
       const otp = extractOtp(plain, params.regex)

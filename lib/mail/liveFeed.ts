@@ -195,7 +195,8 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
 
         for (const detail of details) {
           seenIds.add(`${mbId}:${detail.id}`)
-          const plain = `${detail.subject}\n${detail.textBody || detail.htmlBody.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ')}`
+          const rawBody = detail.textBody || detail.htmlBody || ''
+          const plain = `${detail.subject}\n${rawBody.replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ')}`
           const fromTo = extractRegistrationFromTo(detail.to)
           const reg = extractRegistrationNo(plain) || fromTo.reg
           if (!reg) continue
