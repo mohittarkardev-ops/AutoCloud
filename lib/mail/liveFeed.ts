@@ -1,7 +1,7 @@
 import type { AnyBulkWriteOperation } from 'mongodb'
 import clientPromise from '@/lib/mongodb'
 import { listMailboxes } from './permissions'
-import { getEmailsBatch, isStalwartConfigured, queryEmails } from './stalwart'
+import { getEmailsBatch, isStalwartConfigured, queryEmails, updateEmails } from './stalwart'
 
 const DB_NAME = 'automation_db'
 const FEED_COLLECTION = 'live_otp_feed'
@@ -36,6 +36,7 @@ export interface LiveFeedCounts {
 let lastSyncAt = 0
 let inFlightSync: Promise<void> | null = null
 let indexesEnsured = false
+let lastUsedPurgeAt = 0
 
 async function ensureIndexes() {
   if (indexesEnsured) return
@@ -204,6 +205,7 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
               setFields.otpReceivedAt = receivedDate
               setFields.otpExpiresAt = expiresAt
               setFields.otpUsedAt = null
+              setFields.purgedAt = null
               setFields.status = 'otp_active'
             }
           }
@@ -211,7 +213,11 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
           bulkOps.push({
             updateOne: {
               filter: { registrationNo: reg },
-              update: { $set: setFields, $setOnInsert: { createdAt: new Date() } },
+              update: {
+                $set: setFields,
+                $addToSet: { stalwartRefs: `${mbId}:${detail.id}` },
+                $setOnInsert: { createdAt: new Date() },
+              },
               upsert: true,
             },
           })
@@ -228,6 +234,12 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
         { $set: { key: 'live_feed_sync_v3', seenIds: trimmedSeen, updatedAt: new Date() } },
         { upsert: true }
       )
+
+      // Auto-purge emails whose OTP was used >= 5 minutes ago (debounced every 60s)
+      if (Date.now() - lastUsedPurgeAt >= 60_000) {
+        lastUsedPurgeAt = Date.now()
+        purgeUsedOtpEmails(5).catch(() => {})
+      }
     } finally {
       inFlightSync = null
     }
@@ -247,6 +259,62 @@ export async function getLiveFeedRows(
     limit: opts?.limit ?? 100,
   })
   return rows
+}
+
+/**
+ * Permanently deletes Stalwart emails for rows whose OTP was used >= olderThanMinutes ago.
+ */
+export async function purgeUsedOtpEmails(
+  olderThanMinutes = 5
+): Promise<{ purgedRows: number; purgedEmails: number }> {
+  if (!isStalwartConfigured()) return { purgedRows: 0, purgedEmails: 0 }
+  await ensureIndexes()
+  const client = await clientPromise
+  const col = client.db(DB_NAME).collection(FEED_COLLECTION)
+  const cutoff = new Date(Date.now() - Math.max(1, olderThanMinutes) * 60 * 1000)
+
+  const docs = await col
+    .find({
+      status: 'otp_used',
+      otpUsedAt: { $lte: cutoff },
+      stalwartRefs: { $exists: true, $ne: [] },
+    })
+    .limit(500)
+    .toArray()
+
+  if (docs.length === 0) return { purgedRows: 0, purgedEmails: 0 }
+
+  const byMailbox = new Map<string, string[]>()
+  for (const d of docs) {
+    const refs = Array.isArray(d.stalwartRefs) ? (d.stalwartRefs as string[]) : []
+    for (const ref of refs) {
+      const idx = ref.indexOf(':')
+      if (idx <= 0) continue
+      const mbId = ref.slice(0, idx)
+      const emailId = ref.slice(idx + 1)
+      if (!emailId) continue
+      const arr = byMailbox.get(mbId) || []
+      arr.push(emailId)
+      byMailbox.set(mbId, arr)
+    }
+  }
+
+  const mailboxes = await listMailboxes()
+  let purgedEmails = 0
+  for (const [mbId, ids] of byMailbox.entries()) {
+    const mb = mailboxes.find((m) => m.id === mbId)
+    if (!mb || ids.length === 0) continue
+    await updateEmails(mb, Array.from(new Set(ids)), 'destroy')
+    purgedEmails += ids.length
+  }
+
+  const docIds = docs.map((d) => d._id)
+  await col.updateMany(
+    { _id: { $in: docIds } },
+    { $set: { stalwartRefs: [], purgedAt: new Date() } }
+  )
+
+  return { purgedRows: docs.length, purgedEmails }
 }
 
 export async function getLiveFeedPage(params: {
