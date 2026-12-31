@@ -10,13 +10,18 @@ function extractOtp(text: string, customRegex?: string): string | null {
     const m = text.match(re)
     return m?.[1] || m?.[0] || null
   }
-  // Never extract an OTP from a "Review Customer Option Form" email
+  // Never extract an OTP from a "Review Customer Option Form" or "Complete Payment" email
   if (/Review Customer Option Form/i.test(text) && !/Use OTP\s+\d{4,8}/i.test(text)) {
+    return null
+  }
+  if (/Complete Payment for Your/i.test(text) && !/one-time password/i.test(text)) {
     return null
   }
   const m =
     text.match(/Use OTP\s+(\d{4,8})/i) ||
     text.match(/(\d{4,8})\s*[\r\n]+\s*Valid for/i) ||
+    text.match(/(?:one-time password\s*\(OTP\)\s*below\.?|OTP\s*below\.?)\s*[\r\n]+\s*(\d{4,8})/i) ||
+    text.match(/\b(\d{4,8})\b\s*[\r\n]+\s*Your OTP is valid/i) ||
     text.match(/(?:Your|the)\s+(?:OTP|One[- ]Time Password|verification code)\s*(?:is|:)\s*(\d{4,8})/i)
   return m?.[1] || null
 }
@@ -28,22 +33,31 @@ function extractLink(text: string, html: string, linkContains?: string, customRe
     return (m?.[1] || m?.[0] || '').replace(/&amp;/g, '&') || null
   }
 
-  // Skip "Use OTP" emails when looking for a proposal form link (they only contain WhatsApp/footer links)
+  // Skip OTP-only emails when looking for a proposal/payment link
   if (/Use OTP\s+\d{4,8}/i.test(combined) && !/ilgi\.co\/ICICIL\//i.test(combined)) {
+    return null
+  }
+  if (/OTP to confirm your consent/i.test(combined) && !/taig\.in/i.test(combined)) {
     return null
   }
 
   const isExcludedAnchor = (innerText: string) =>
-    /7738282666|whatsapp|www\.icicilombard\.com|customersupport|1800\s*2666/i.test(innerText)
+    /7738282666|whatsapp|www\.icicilombard\.com|customersupport|1800\s*2666|unsubscribe|privacy\s*policy|www\.tataaig\.com/i.test(innerText)
 
-  // 1. Prefer the exact <a href="..."> whose visible text contains ilgi.co/ICICIL/
+  // 1. Prefer exact proposal/payment anchors (ICICI ilgi.co or TATA AIG Pay Now / taig.in)
   if (html) {
     const anchorRe = /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
     for (const m of html.matchAll(anchorRe)) {
       const href = m[1].replace(/&amp;/g, '&').trim()
       const innerText = m[2].replace(/<[^>]+>/g, '').replace(/&nbsp;/gi, ' ').trim()
       if (isExcludedAnchor(innerText)) continue
-      if (/ilgi\.co\/ICICIL\//i.test(innerText) || /ilgi\.co\/ICICIL\//i.test(href)) {
+      if (
+        /ilgi\.co\/ICICIL\//i.test(innerText) ||
+        /ilgi\.co\/ICICIL\//i.test(href) ||
+        /^Pay\s*Now$/i.test(innerText) ||
+        /taig\.in(?:%2F|\/)TAGINS/i.test(href) ||
+        /sellmotor\.tataaig\.com/i.test(href)
+      ) {
         if (!linkContains || href.toLowerCase().includes(linkContains.toLowerCase())) {
           return href
         }
@@ -54,9 +68,12 @@ function extractLink(text: string, html: string, linkContains?: string, customRe
   const urls = (combined.match(/https?:\/\/[^\s"'<>)\]]+/gi) || []).map((u) =>
     u.replace(/&amp;/g, '&')
   )
-  const ilgi = urls.find((u) => /ilgi\.co\/ICICIL\//i.test(u))
-  if (ilgi && (!linkContains || ilgi.toLowerCase().includes(linkContains.toLowerCase()))) {
-    return ilgi
+  const direct =
+    urls.find((u) => /ilgi\.co\/ICICIL\//i.test(u)) ||
+    urls.find((u) => /taig\.in(?:%2F|\/)TAGINS/i.test(u)) ||
+    urls.find((u) => /sellmotor\.tataaig\.com/i.test(u))
+  if (direct && (!linkContains || direct.toLowerCase().includes(linkContains.toLowerCase()))) {
+    return direct
   }
 
   // Never fall back to generic delivery.icicilombard.com (could be WhatsApp/website footer)

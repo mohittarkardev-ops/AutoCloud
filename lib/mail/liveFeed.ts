@@ -81,7 +81,9 @@ function extractRegistrationFromTo(to?: Array<{ email?: string }>): { reg: strin
 }
 
 function extractProposalNo(text: string): string | null {
-  const m = text.match(/Proposal\s*(?:No\.?|Number)?\s*[:\-]?\s*(\d{8,12})/i)
+  const m =
+    text.match(/Proposal\s*(?:No\.?|Number)?\s*[:\-]?\s*([A-Z]{2}\/\d{2}\/\d{6,12})/i) ||
+    text.match(/Proposal\s*(?:No\.?|Number)?\s*[:\-]?\s*(\d{8,12})/i)
   return m ? m[1] : null
 }
 
@@ -89,9 +91,14 @@ function extractOtp(text: string): string | null {
   if (/Review Customer Option Form/i.test(text) && !/Use OTP\s+\d{4,8}/i.test(text)) {
     return null
   }
+  if (/Complete Payment for Your/i.test(text) && !/one-time password/i.test(text)) {
+    return null
+  }
   const m =
     text.match(/Use OTP\s+(\d{4,8})/i) ||
     text.match(/(\d{4,8})\s*[\r\n]+\s*Valid for/i) ||
+    text.match(/(?:one-time password\s*\(OTP\)\s*below\.?|OTP\s*below\.?)\s*[\r\n]+\s*(\d{4,8})/i) ||
+    text.match(/\b(\d{4,8})\b\s*[\r\n]+\s*Your OTP is valid/i) ||
     text.match(/(?:Your|the)\s+(?:OTP|One[- ]Time Password|verification code)\s*(?:is|:)\s*(\d{4,8})/i)
   return m ? m[1] : null
 }
@@ -101,16 +108,25 @@ function extractFormLink(text: string, html: string): string | null {
   if (/Use OTP\s+\d{4,8}/i.test(combined) && !/ilgi\.co\/ICICIL\//i.test(combined)) {
     return null
   }
+  if (/OTP to confirm your consent/i.test(combined) && !/taig\.in/i.test(combined)) {
+    return null
+  }
 
   if (html) {
     const anchorRe = /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
     for (const m of html.matchAll(anchorRe)) {
       const href = m[1].replace(/&amp;/g, '&').trim()
       const innerText = m[2].replace(/<[^>]+>/g, '').replace(/&nbsp;/gi, ' ').trim()
-      if (/7738282666|whatsapp|www\.icicilombard\.com|customersupport|1800\s*2666/i.test(innerText)) {
+      if (/7738282666|whatsapp|www\.icicilombard\.com|customersupport|1800\s*2666|unsubscribe|privacy\s*policy|www\.tataaig\.com/i.test(innerText)) {
         continue
       }
-      if (/ilgi\.co\/ICICIL\//i.test(innerText) || /ilgi\.co\/ICICIL\//i.test(href)) {
+      if (
+        /ilgi\.co\/ICICIL\//i.test(innerText) ||
+        /ilgi\.co\/ICICIL\//i.test(href) ||
+        /^Pay\s*Now$/i.test(innerText) ||
+        /taig\.in(?:%2F|\/)TAGINS/i.test(href) ||
+        /sellmotor\.tataaig\.com/i.test(href)
+      ) {
         return href
       }
     }
@@ -122,6 +138,8 @@ function extractFormLink(text: string, html: string): string | null {
   return (
     urls.find((u) => /ilgi\.co\/ICICIL/i.test(u)) ||
     urls.find((u) => /nysa\.icicilombard\.com/i.test(u)) ||
+    urls.find((u) => /taig\.in(?:%2F|\/)TAGINS/i.test(u)) ||
+    urls.find((u) => /sellmotor\.tataaig\.com/i.test(u)) ||
     null
   )
 }
