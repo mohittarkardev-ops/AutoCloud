@@ -44,8 +44,9 @@ import {
     retries?: number;
     retryDelay?: number;
     onError?: 'stop' | 'continue' | 'retry';
-    waitType?: 'element' | 'hidden' | 'time' | 'url';
+    waitType?: 'element' | 'hidden' | 'time' | 'url' | 'page_ready' | 'clickable' | 'text';
     waitTarget?: string;
+    waitText?: string;
     waitTimeout?: number;
     loopCount?: number;
     condition?: string;
@@ -208,7 +209,9 @@ import {
       { label: 'Zero Dep Checkbox',            selector: "label[for='ZeroDepPlanName']",         technique: 'js_click' },
     ],
     wait: [
-      { label: 'Wait for Quote Section',       waitTarget: '#quotesection',                                  waitType: 'element', waitTimeout: 20 },
+      { label: 'Auto-Wait (Spinners + Network Idle)', waitTarget: '',                                              waitType: 'page_ready', waitTimeout: 20 },
+      { label: 'Wait for Button Clickable',           waitTarget: '',                                              waitType: 'clickable',  waitTimeout: 15 },
+      { label: 'Wait for Quote Section',              waitTarget: '#quotesection',                                  waitType: 'element',    waitTimeout: 20 },
       { label: 'Wait for Backdrop to Hide',    waitTarget: '.backdrop',                                      waitType: 'hidden',  waitTimeout: 15 },
       { label: 'Wait for KYC / PAN field',     waitTarget: '#pan_no',                                        waitType: 'element', waitTimeout: 10 },
       { label: 'Wait for Proposal Form',       waitTarget: '#nameCstm',                                      waitType: 'element', waitTimeout: 20 },
@@ -362,7 +365,13 @@ import {
           const a = cfg.checkAction === 'ensure_checked' ? '✓ ON' : cfg.checkAction === 'ensure_unchecked' ? '✗ OFF' : '⇄ Toggle';
           return cfg.selector ? `${a} · ${cfg.selector}` : a;
         }
-        case 'wait':           return cfg.waitType === 'time' ? `Wait ${cfg.waitTimeout}s` : (cfg.waitTarget || 'No target');
+        case 'wait': {
+          if (cfg.waitType === 'time') return `Wait ${cfg.waitTimeout}s`;
+          if (cfg.waitType === 'page_ready') return cfg.waitTarget ? `Auto-Wait + ${cfg.waitTarget}` : 'Auto-Wait (Angular/React)';
+          if (cfg.waitType === 'clickable') return `Clickable: ${cfg.waitTarget || 'No target'}`;
+          if (cfg.waitType === 'text') return `Text "${cfg.waitText || '?'}"`;
+          return cfg.waitTarget || 'No target';
+        }
         case 'if_else': {
           const ct = cfg.conditionType || 'element_exists';
           if (ct === 'element_exists') return `IF ${cfg.conditionLeft || '?'} ${cfg.conditionOperator === 'not_exists' ? 'is NOT on page' : 'is on page'}`;
@@ -617,6 +626,7 @@ import {
         ...base,
         wait_type:       c.waitType,
         target:          c.waitTarget,
+        wait_text:       c.waitText || '',
         timeout_seconds: Number(c.waitTimeout ?? 10),
       };
 
@@ -1476,16 +1486,30 @@ import {
             <>
               <Field label="Wait Type">
                 <select className="cp-select" value={cfg.waitType || 'element'} onChange={e => updateCfg('waitType', e.target.value as never)}>
+                  <option value="page_ready">Auto-Wait: Spinners Gone &amp; Network Idle (Angular/React)</option>
+                  <option value="clickable">Wait for element enabled &amp; clickable (Angular/React)</option>
+                  <option value="text">Wait for text to appear</option>
                   <option value="element">Wait for element to appear</option>
                   <option value="hidden">Wait for element to disappear</option>
                   <option value="time">Fixed delay (seconds)</option>
                   <option value="url">Wait for URL change</option>
                 </select>
               </Field>
-              <Field label="Selector / URL keyword" hint="CSS, XPath, or URL fragment">
-                <input type="text" placeholder="#selector" value={cfg.waitTarget || ''}
-                  onChange={e => updateCfg('waitTarget', e.target.value)} className="cp-input font-mono text-[11px]" />
-              </Field>
+              {cfg.waitType !== 'time' && (
+                <Field
+                  label={cfg.waitType === 'page_ready' ? 'Optional Target Selector' : 'Selector / URL keyword'}
+                  hint={cfg.waitType === 'page_ready' ? 'Leave blank to wait for spinners + API calls only' : 'CSS, XPath, or URL fragment'}
+                >
+                  <input type="text" placeholder={cfg.waitType === 'page_ready' ? '(optional) #selector' : '#selector'} value={cfg.waitTarget || ''}
+                    onChange={e => updateCfg('waitTarget', e.target.value)} className="cp-input font-mono text-[11px]" />
+                </Field>
+              )}
+              {cfg.waitType === 'text' && (
+                <Field label="Expected Text" hint="Case-insensitive, supports {{variables}}">
+                  <input type="text" placeholder="e.g. Proposal or OTP" value={cfg.waitText || ''}
+                    onChange={e => updateCfg('waitText', e.target.value)} className="cp-input" />
+                </Field>
+              )}
               <Field label="Timeout (seconds)">
                 <input type="number" min={1} max={120} value={cfg.waitTimeout ?? 10}
                   onChange={e => updateCfg('waitTimeout', Number(e.target.value))} className="cp-input" />
