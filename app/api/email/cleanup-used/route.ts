@@ -7,14 +7,24 @@ function isLocalLoopback(ip: string): boolean {
   return !clean || clean === '127.0.0.1' || clean === '::1' || clean === '::ffff:127.0.0.1'
 }
 
+function isLocalHostHeader(value: string): boolean {
+  const h = value.split(',')[0]?.trim().toLowerCase() || ''
+  return (
+    h === '127.0.0.1' ||
+    h.startsWith('127.0.0.1:') ||
+    h === 'localhost' ||
+    h.startsWith('localhost:')
+  )
+}
+
 function isLocalOrApiKey(req: Request): boolean {
-  const host = (req.headers.get('host') || '').toLowerCase()
+  const host = (req.headers.get('host') || '').trim()
   const fwd = (req.headers.get('x-forwarded-for') || '').trim()
   const fwdHost = (req.headers.get('x-forwarded-host') || '').trim()
   if (
-    !fwdHost &&
-    isLocalLoopback(fwd) &&
-    (host.startsWith('127.0.0.1') || host.startsWith('localhost'))
+    isLocalHostHeader(host) &&
+    (!fwdHost || isLocalHostHeader(fwdHost)) &&
+    isLocalLoopback(fwd)
   ) {
     return true
   }
