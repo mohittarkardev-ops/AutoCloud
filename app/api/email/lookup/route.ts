@@ -26,6 +26,16 @@ function extractOtp(text: string, customRegex?: string): string | null {
   return m?.[1] || null
 }
 
+function matchesLinkContains(url: string, linkContains?: string): boolean {
+  if (!linkContains || !linkContains.trim()) return true
+  const lower = url.toLowerCase()
+  const tokens = linkContains
+    .split(',')
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean)
+  return tokens.length === 0 || tokens.some((t) => lower.includes(t))
+}
+
 function extractLink(text: string, html: string, linkContains?: string, customRegex?: string): string | null {
   const combined = `${html}\n${text}`
   if (customRegex) {
@@ -58,7 +68,7 @@ function extractLink(text: string, html: string, linkContains?: string, customRe
         /taig\.in(?:%2F|\/)TAGINS/i.test(href) ||
         /sellmotor\.tataaig\.com/i.test(href)
       ) {
-        if (!linkContains || href.toLowerCase().includes(linkContains.toLowerCase())) {
+        if (!linkContains || matchesLinkContains(href, linkContains)) {
           return href
         }
       }
@@ -72,14 +82,13 @@ function extractLink(text: string, html: string, linkContains?: string, customRe
     urls.find((u) => /ilgi\.co\/ICICIL\//i.test(u)) ||
     urls.find((u) => /taig\.in(?:%2F|\/)TAGINS/i.test(u)) ||
     urls.find((u) => /sellmotor\.tataaig\.com/i.test(u))
-  if (direct && (!linkContains || direct.toLowerCase().includes(linkContains.toLowerCase()))) {
+  if (direct && matchesLinkContains(direct, linkContains)) {
     return direct
   }
 
   // Never fall back to generic delivery.icicilombard.com (could be WhatsApp/website footer)
   if (linkContains && !/delivery\.icicilombard\.com/i.test(linkContains)) {
-    const needle = linkContains.toLowerCase()
-    const match = urls.find((u) => u.toLowerCase().includes(needle))
+    const match = urls.find((u) => matchesLinkContains(u, linkContains))
     if (match) return match
   }
   return null
@@ -145,7 +154,11 @@ async function handleLookup(req: Request, params: {
           }
         }
         if (params.extract === 'link' && row.link) {
-          if (!params.linkContains || row.link.toLowerCase().includes(params.linkContains.toLowerCase())) {
+          const linkRecMs = row.linkReceivedAt ? new Date(row.linkReceivedAt).getTime() : 0
+          if (
+            (!afterMs || linkRecMs >= afterMs) &&
+            matchesLinkContains(row.link, params.linkContains)
+          ) {
             return NextResponse.json({
               success: true,
               found: true,
