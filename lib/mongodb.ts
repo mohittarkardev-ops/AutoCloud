@@ -62,19 +62,26 @@ async function connectWithFallback(): Promise<MongoClient> {
   }
 }
 
-let clientPromise: Promise<MongoClient>;
+const globalWithMongo = global as typeof globalThis & {
+  _mongoClientPromise?: Promise<MongoClient> | null;
+};
 
-if (process.env.NODE_ENV === 'development') {
-  const globalWithMongo = global as typeof globalThis & {
-    _mongoClientPromise?: Promise<MongoClient>;
-  };
-
+function getMongoClientPromise(): Promise<MongoClient> {
   if (!globalWithMongo._mongoClientPromise) {
-    globalWithMongo._mongoClientPromise = connectWithFallback();
+    globalWithMongo._mongoClientPromise = connectWithFallback().catch((err) => {
+      globalWithMongo._mongoClientPromise = null;
+      throw err;
+    });
   }
-  clientPromise = globalWithMongo._mongoClientPromise;
-} else {
-  clientPromise = connectWithFallback();
+  return globalWithMongo._mongoClientPromise;
 }
+
+// Self-healing PromiseLike so `await clientPromise` retries automatically after any transient DB failure
+const clientPromise: Promise<MongoClient> = {
+  then: (onFulfilled, onRejected) => getMongoClientPromise().then(onFulfilled, onRejected),
+  catch: (onRejected) => getMongoClientPromise().catch(onRejected),
+  finally: (onFinally) => getMongoClientPromise().finally(onFinally),
+  [Symbol.toStringTag]: 'Promise',
+};
 
 export default clientPromise;
