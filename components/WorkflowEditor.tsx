@@ -128,7 +128,7 @@ import {
     scrollBlock?: 'start' | 'center' | 'end';
 
     // ── NEW: select by value vs text ──
-    selectBy?: 'value' | 'text' | 'index' | 'mat_autocomplete';
+    selectBy?: 'value' | 'text' | 'index' | 'mat_autocomplete' | 'custom_dropdown';
     matWords?: number;          // how many words to use in autocomplete search
 
     // ── NEW: Smart Date Fill (type_date) ──
@@ -1350,10 +1350,11 @@ import {
               <Field label="Select Method">
                 <div className="grid grid-cols-2 gap-1.5">
                   {([
-                    { value: 'value',           label: 'By Value',        desc: 'option value="0"'     },
-                    { value: 'text',            label: 'By Visible Text',  desc: 'option text "Silver"' },
-                    { value: 'mat_autocomplete', label: 'Material Autocomplete', desc: 'Type & click option' },
-                    { value: 'index',           label: 'By Index',         desc: '0-based position'    },
+                    { value: 'value',            label: 'By Value',                    desc: 'option value="0"'       },
+                    { value: 'text',             label: 'By Visible Text',             desc: 'option text "Silver"'   },
+                    { value: 'custom_dropdown',  label: 'Click & Pick (TATA/Angular)', desc: 'Non-typeable dropdowns' },
+                    { value: 'mat_autocomplete', label: 'Material Autocomplete',       desc: 'Type & click option'    },
+                    { value: 'index',            label: 'By Index',                    desc: '0-based position'       },
                   ] as const).map(opt => (
                     <button key={opt.value} onClick={() => updateCfg('selectBy', opt.value)}
                       className={`text-left p-2 rounded-lg border transition-all ${
