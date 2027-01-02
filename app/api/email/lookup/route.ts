@@ -3,7 +3,7 @@ import clientPromise from '@/lib/mongodb'
 import { getLiveFeedRowByReg, markOtpUsed } from '@/lib/mail/liveFeed'
 import { listMailboxes, requireEmailSession } from '@/lib/mail/permissions'
 import {
-  getEmailById,
+  getEmailForLookup,
   getRecentMailboxHeadersDetailed,
   isStalwartConfigured,
   queryEmails,
@@ -100,6 +100,8 @@ function extractLink(text: string, html: string, linkContains?: string, customRe
   return null
 }
 
+const deviceAuthCache = new Map<string, { approved: boolean; expiresAt: number }>()
+
 async function authorizeRequest(req: Request, body?: Record<string, unknown>): Promise<boolean> {
   const authErr = await requireEmailSession()
   if (!authErr) return true
@@ -109,6 +111,11 @@ async function authorizeRequest(req: Request, body?: Record<string, unknown>): P
   ).trim()
   if (!hardwareId) return false
 
+  const cached = deviceAuthCache.get(hardwareId)
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.approved
+  }
+
   try {
     const client = await clientPromise
     const db = client.db('automation_db')
@@ -116,7 +123,12 @@ async function authorizeRequest(req: Request, body?: Record<string, unknown>): P
       hardwareId,
       status: 'approved',
     })
-    return Boolean(device)
+    const approved = Boolean(device)
+    deviceAuthCache.set(hardwareId, {
+      approved,
+      expiresAt: Date.now() + (approved ? 60_000 : 5_000),
+    })
+    return approved
   } catch {
     return false
   }
@@ -222,9 +234,23 @@ async function handleLookup(req: Request, params: {
           receivedAt: item.receivedAt,
         })
       }
+      // Never fetch full body of link/payment emails while polling for OTP
+      if (
+        (subjLower.includes('review customer option form') && !/use otp\s+\d{4,8}/i.test(item.subject)) ||
+        (subjLower.includes('complete payment for your') && !subjLower.includes('one-time password'))
+      ) {
+        return null
+      }
+    }
+    if (
+      params.extract === 'link' &&
+      !params.regex &&
+      (/use otp\s+\d{4,8}/i.test(item.subject) || subjLower.includes('otp to confirm your consent'))
+    ) {
+      return null
     }
 
-    const detail = await getEmailById(mb, item.id)
+    const detail = await getEmailForLookup(mb, item.id)
     if (!detail) return null
 
     const rawBody = detail.textBody || detail.htmlBody || ''

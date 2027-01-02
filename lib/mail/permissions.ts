@@ -8,6 +8,14 @@ const DB_NAME = 'automation_db'
 const MAILBOXES_COLLECTION = 'mailboxes'
 const SETTINGS_COLLECTION = 'email_settings'
 
+const MAILBOXES_CACHE_TTL_MS = 30_000
+let mailboxesCache: { list: MailboxConfig[]; expiresAt: number } | null = null
+let mailboxesInFlight: Promise<MailboxConfig[]> | null = null
+
+function invalidateMailboxesCache() {
+  mailboxesCache = null
+}
+
 /**
  * Verifies either the dashboard `admin_session` cookie, `mail_session` cookie
  * (unless `adminOnly: true`), OR an optional `x-api-key` / `Authorization: Bearer <MAIL_API_KEY>` header.
@@ -39,23 +47,38 @@ export async function requireEmailSession(opts?: { adminOnly?: boolean }): Promi
 }
 
 export async function listMailboxes(): Promise<MailboxConfig[]> {
-  const client = await clientPromise
-  const db = client.db(DB_NAME)
-  const docs = await db
-    .collection(MAILBOXES_COLLECTION)
-    .find({})
-    .sort({ createdAt: 1 })
-    .toArray()
+  if (mailboxesCache && Date.now() < mailboxesCache.expiresAt) {
+    return mailboxesCache.list
+  }
+  if (mailboxesInFlight) return mailboxesInFlight
 
-  return docs.map((doc) => ({
-    id: doc._id.toString(),
-    label: String(doc.label || doc.address || 'Mailbox'),
-    address: String(doc.address || ''),
-    stalwartUsername: String(doc.stalwartUsername || doc.address || ''),
-    stalwartPassword: doc.stalwartPassword ? String(doc.stalwartPassword) : undefined,
-    active: doc.active !== false,
-    createdAt: doc.createdAt ? new Date(doc.createdAt).toISOString() : new Date().toISOString(),
-  }))
+  mailboxesInFlight = (async () => {
+    try {
+      const client = await clientPromise
+      const db = client.db(DB_NAME)
+      const docs = await db
+        .collection(MAILBOXES_COLLECTION)
+        .find({})
+        .sort({ createdAt: 1 })
+        .toArray()
+
+      const list = docs.map((doc) => ({
+        id: doc._id.toString(),
+        label: String(doc.label || doc.address || 'Mailbox'),
+        address: String(doc.address || ''),
+        stalwartUsername: String(doc.stalwartUsername || doc.address || ''),
+        stalwartPassword: doc.stalwartPassword ? String(doc.stalwartPassword) : undefined,
+        active: doc.active !== false,
+        createdAt: doc.createdAt ? new Date(doc.createdAt).toISOString() : new Date().toISOString(),
+      }))
+      mailboxesCache = { list, expiresAt: Date.now() + MAILBOXES_CACHE_TTL_MS }
+      return list
+    } finally {
+      mailboxesInFlight = null
+    }
+  })()
+
+  return mailboxesInFlight
 }
 
 export async function getMailboxById(id: string): Promise<MailboxConfig | null> {
@@ -96,6 +119,7 @@ export async function createMailbox(input: {
     createdAt: now,
   }
   const res = await db.collection(MAILBOXES_COLLECTION).insertOne(doc)
+  invalidateMailboxesCache()
   return {
     id: res.insertedId.toString(),
     label: doc.label,
@@ -114,6 +138,7 @@ export async function deleteMailbox(id: string): Promise<boolean> {
   const res = await db
     .collection(MAILBOXES_COLLECTION)
     .deleteOne({ _id: new ObjectId(id) })
+  if (res.deletedCount > 0) invalidateMailboxesCache()
   return res.deletedCount > 0
 }
 

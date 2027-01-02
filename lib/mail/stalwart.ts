@@ -49,10 +49,14 @@ const sessionCache = new Map<string, JmapSession>()
 const mailboxCache = new Map<string, { list: JmapMailbox[]; fetchedAt: number }>()
 const recentHeadersCache = new Map<string, RecentHeadersResult & { expiresAt: number }>()
 const recentHeadersInFlight = new Map<string, Promise<RecentHeadersResult>>()
+const emailBodyCache = new Map<string, { data: { id: string; mailboxId: string; subject: string; receivedAt: string; textBody: string; htmlBody: string } | null; expiresAt: number }>()
+const emailBodyInFlight = new Map<string, Promise<{ id: string; mailboxId: string; subject: string; receivedAt: string; textBody: string; htmlBody: string } | null>>()
 const SESSION_TTL_MS = 5 * 60 * 1000
 const MAILBOX_TTL_MS = 60 * 1000
 const RECENT_HEADERS_TTL_MS = 1500
 const RECENT_HEADERS_ERROR_TTL_MS = 2500
+const EMAIL_BODY_TTL_MS = 120 * 1000
+const EMAIL_BODY_MAX_CACHE = 250
 
 function rewriteOrigin(targetUrl: string | undefined, baseUrl: string): string | undefined {
   if (!targetUrl) return targetUrl
@@ -651,6 +655,73 @@ export async function getEmailById(
     sanitizedHtml,
     size: Number(item.size || 0),
   }
+}
+
+export async function getEmailForLookup(
+  mailbox: MailboxConfig,
+  emailId: string
+): Promise<{ id: string; mailboxId: string; subject: string; receivedAt: string; textBody: string; htmlBody: string } | null> {
+  const cacheKey = `${mailbox.id}:${emailId}`
+  const cached = emailBodyCache.get(cacheKey)
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.data
+  }
+  const existing = emailBodyInFlight.get(cacheKey)
+  if (existing) return existing
+
+  const p = (async () => {
+    try {
+      const { methodResponses } = await callJmap(
+        mailbox,
+        [
+          [
+            'Email/get',
+            {
+              ids: [emailId],
+              properties: ['id', 'subject', 'receivedAt', 'textBody', 'htmlBody', 'bodyValues'],
+              fetchTextBodyValues: true,
+              fetchHTMLBodyValues: true,
+            },
+            'g1',
+          ],
+        ],
+        { retries: 1, timeoutMs: 8_000 }
+      )
+
+      const list = (methodResponses.find((r) => r[2] === 'g1')?.[1]?.list as Record<string, unknown>[] | undefined) || []
+      const item = list[0]
+      if (!item) {
+        emailBodyCache.set(cacheKey, { data: null, expiresAt: Date.now() + 10_000 })
+        return null
+      }
+
+      const bodyValues = (item.bodyValues as Record<string, { value?: string }> | undefined) || {}
+      const textParts = (item.textBody as Array<{ partId?: string }> | undefined) || []
+      const htmlParts = (item.htmlBody as Array<{ partId?: string }> | undefined) || []
+      const textBody = textParts.map((part) => (part.partId ? bodyValues[part.partId]?.value || '' : '')).join('\n').trim()
+      const htmlBody = htmlParts.map((part) => (part.partId ? bodyValues[part.partId]?.value || '' : '')).join('\n').trim()
+
+      const data = {
+        id: String(item.id),
+        mailboxId: mailbox.id,
+        subject: String(item.subject || '(No Subject)'),
+        receivedAt: String(item.receivedAt || ''),
+        textBody,
+        htmlBody,
+      }
+      if (emailBodyCache.size >= EMAIL_BODY_MAX_CACHE) {
+        const oldestKey = emailBodyCache.keys().next().value
+        if (oldestKey) emailBodyCache.delete(oldestKey)
+      }
+      emailBodyCache.set(cacheKey, { data, expiresAt: Date.now() + EMAIL_BODY_TTL_MS })
+      return data
+    } finally {
+      emailBodyInFlight.delete(cacheKey)
+    }
+  })()
+
+  emailBodyInFlight.set(cacheKey, p)
+  return p
 }
 
 const JMAP_MAX_SET = 500
