@@ -2,7 +2,13 @@ import { NextResponse } from 'next/server'
 import clientPromise from '@/lib/mongodb'
 import { getLiveFeedRowByReg, markOtpUsed } from '@/lib/mail/liveFeed'
 import { listMailboxes, requireEmailSession } from '@/lib/mail/permissions'
-import { getEmailById, getRecentMailboxHeaders, isStalwartConfigured, queryEmails } from '@/lib/mail/stalwart'
+import {
+  getEmailById,
+  getRecentMailboxHeadersDetailed,
+  isStalwartConfigured,
+  queryEmails,
+  type RecentHeadersResult,
+} from '@/lib/mail/stalwart'
 
 function extractOtp(text: string, customRegex?: string): string | null {
   if (customRegex) {
@@ -262,15 +268,16 @@ async function handleLookup(req: Request, params: {
     return null
   }
 
-  // Primary zero-lag path: scan shared 1.5s cache of newest 250 headers in RAM (bypasses Stalwart FTS index delay)
+  // Primary zero-lag path: scan shared 1.5s cache of newest 300 headers in RAM (bypasses Stalwart FTS index delay)
+  let fallbackMailboxes = selected
   if (regMatch) {
     const regUpper = regMatch[1].toUpperCase()
     const regLower = regUpper.toLowerCase()
-    const headerBatches = await Promise.all(
-      selected.map((mb) => getRecentMailboxHeaders(mb, 250).catch(() => []))
+    const headerResults: RecentHeadersResult[] = await Promise.all(
+      selected.map((mb) => getRecentMailboxHeadersDetailed(mb, 300))
     )
-    const recentMatches = headerBatches
-      .flat()
+    const recentMatches = headerResults
+      .flatMap((r) => r.items)
       .filter((em) => {
         if (afterMs && new Date(em.receivedAt).getTime() < afterMs) return false
         const toHit = em.to.some((p) => p.email.toLowerCase().includes(regLower))
@@ -286,12 +293,30 @@ async function handleLookup(req: Request, params: {
       const res = await tryMatchCandidate(item)
       if (res) return res
     }
+
+    // Only run expensive Stalwart FTS fallback on mailboxes whose recent-300 window did NOT already cover [afterMs..now].
+    // Crucially prevents "waiting for OTP" misses and failing Stalwart states from hammering FTS across every worker!
+    const metaById = new Map(headerResults.map((r) => [r.mailboxId, r]))
+    fallbackMailboxes = selected.filter((mb) => {
+      const meta = metaById.get(mb.id)
+      if (!meta) return true
+      if (meta.failed) return false
+      if (meta.completeWindow) return false
+      if (afterMs > 0 && meta.oldestReceivedAtMs !== null && meta.oldestReceivedAtMs <= afterMs) {
+        return false
+      }
+      return true
+    })
   }
 
-  // Fallback JMAP search (only for older emails outside the newest 250 headers or non-reg queries)
+  if (fallbackMailboxes.length === 0) {
+    return NextResponse.json({ success: true, found: false })
+  }
+
+  // Fallback JMAP search (only for older emails outside the newest 300 headers or non-reg queries)
   const jmapQuery = regMatch && !params.regex ? regMatch[1] : params.query
   const results = await Promise.all(
-    selected.map((mb) =>
+    fallbackMailboxes.map((mb) =>
       queryEmails(mb, {
         q: jmapQuery,
         allNonTrash: true,

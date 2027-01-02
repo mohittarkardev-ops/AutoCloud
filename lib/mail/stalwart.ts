@@ -28,7 +28,7 @@ interface JmapMailbox {
   unreadEmails: number
 }
 
-interface RecentHeaderItem {
+export interface RecentHeaderItem {
   id: string
   mailboxId: string
   subject: string
@@ -37,13 +37,22 @@ interface RecentHeaderItem {
   preview: string
 }
 
+export interface RecentHeadersResult {
+  mailboxId: string
+  items: RecentHeaderItem[]
+  oldestReceivedAtMs: number | null
+  completeWindow: boolean
+  failed: boolean
+}
+
 const sessionCache = new Map<string, JmapSession>()
 const mailboxCache = new Map<string, { list: JmapMailbox[]; fetchedAt: number }>()
-const recentHeadersCache = new Map<string, { items: RecentHeaderItem[]; fetchedAt: number }>()
-const recentHeadersInFlight = new Map<string, Promise<RecentHeaderItem[]>>()
+const recentHeadersCache = new Map<string, RecentHeadersResult & { expiresAt: number }>()
+const recentHeadersInFlight = new Map<string, Promise<RecentHeadersResult>>()
 const SESSION_TTL_MS = 5 * 60 * 1000
 const MAILBOX_TTL_MS = 60 * 1000
 const RECENT_HEADERS_TTL_MS = 1500
+const RECENT_HEADERS_ERROR_TTL_MS = 2500
 
 function rewriteOrigin(targetUrl: string | undefined, baseUrl: string): string | undefined {
   if (!targetUrl) return targetUrl
@@ -81,19 +90,25 @@ function buildAuthHeader(mailbox?: MailboxConfig | null): string {
   return `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`
 }
 
-async function fetchWithRetry(url: string, init: RequestInit, retries = 3): Promise<Response> {
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  retries = 2,
+  timeoutMs = 10_000
+): Promise<Response> {
   for (let attempt = 0; attempt <= retries; attempt++) {
-    const signal = init.signal || AbortSignal.timeout(15_000)
+    const signal = init.signal || AbortSignal.timeout(timeoutMs)
     const res = await fetch(url, { ...init, signal })
     if (res.status !== 429 && res.status !== 503) {
       return res
     }
     if (attempt === retries) return res
+    await res.body?.cancel().catch(() => {})
     const retryAfterSec = Number(res.headers.get('retry-after') || 0)
-    const delayMs = retryAfterSec > 0 ? Math.min(3000, retryAfterSec * 1000) : 400 * (attempt + 1)
+    const delayMs = retryAfterSec > 0 ? Math.min(2000, retryAfterSec * 1000) : 350 * (attempt + 1)
     await new Promise((r) => setTimeout(r, delayMs))
   }
-  return fetch(url, { ...init, signal: init.signal || AbortSignal.timeout(15_000) })
+  return fetch(url, { ...init, signal: init.signal || AbortSignal.timeout(timeoutMs) })
 }
 
 async function fetchJmapSession(mailbox?: MailboxConfig | null): Promise<JmapSession> {
@@ -121,6 +136,7 @@ async function fetchJmapSession(mailbox?: MailboxConfig | null): Promise<JmapSes
 
   // Stalwart returns 307 -> /jmap/session; follow manually so Authorization is preserved
   if (res.status >= 300 && res.status < 400) {
+    await res.body?.cancel().catch(() => {})
     const location = res.headers.get('location')
     if (location) {
       const targetUrl = location.startsWith('http') ? location : `${baseUrl}${location}`
@@ -136,6 +152,7 @@ async function fetchJmapSession(mailbox?: MailboxConfig | null): Promise<JmapSes
   }
 
   if (!res.ok) {
+    await res.body?.cancel().catch(() => {})
     throw new Error(`Stalwart JMAP session failed (${res.status} ${res.statusText})`)
   }
 
@@ -152,7 +169,8 @@ async function fetchJmapSession(mailbox?: MailboxConfig | null): Promise<JmapSes
 
 async function callJmap(
   mailbox: MailboxConfig | null | undefined,
-  methodCalls: unknown[][]
+  methodCalls: unknown[][],
+  opts?: { retries?: number; timeoutMs?: number }
 ): Promise<{ session: JmapSession; accountId: string; methodResponses: [string, Record<string, unknown>, string][] }> {
   const session = await fetchJmapSession(mailbox)
   const accountId = session.primaryAccounts[JMAP_MAIL] || session.primaryAccounts[JMAP_CORE]
@@ -160,24 +178,30 @@ async function callJmap(
     throw new Error('Stalwart JMAP session did not return a mail accountId.')
   }
 
-  const res = await fetchWithRetry(session.apiUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: buildAuthHeader(mailbox),
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({
-      using: [JMAP_CORE, JMAP_MAIL],
-      methodCalls: methodCalls.map((call) => {
-        const [name, args, id] = call as [string, Record<string, unknown>, string]
-        return [name, { accountId, ...args }, id]
+  const res = await fetchWithRetry(
+    session.apiUrl,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: buildAuthHeader(mailbox),
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        using: [JMAP_CORE, JMAP_MAIL],
+        methodCalls: methodCalls.map((call) => {
+          const [name, args, id] = call as [string, Record<string, unknown>, string]
+          return [name, { accountId, ...args }, id]
+        }),
       }),
-    }),
-    cache: 'no-store',
-  })
+      cache: 'no-store',
+    },
+    opts?.retries ?? 2,
+    opts?.timeoutMs ?? 10_000
+  )
 
   if (!res.ok) {
+    await res.body?.cancel().catch(() => {})
     throw new Error(`Stalwart JMAP request failed (${res.status} ${res.statusText})`)
   }
 
@@ -380,19 +404,19 @@ export async function queryEmails(
   }
 }
 
-export async function getRecentMailboxHeaders(
+export async function getRecentMailboxHeadersDetailed(
   mailbox: MailboxConfig,
-  limit = 250
-): Promise<RecentHeaderItem[]> {
+  limit = 300
+): Promise<RecentHeadersResult> {
   const key = mailbox.id
   const cached = recentHeadersCache.get(key)
-  if (cached && Date.now() - cached.fetchedAt < RECENT_HEADERS_TTL_MS) {
-    return cached.items
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached
   }
   const existing = recentHeadersInFlight.get(key)
   if (existing) return existing
 
-  const p = (async () => {
+  const p = (async (): Promise<RecentHeadersResult> => {
     try {
       const jmapMailboxes = await getJmapMailboxes(mailbox)
       const inboxBox = findMailboxByRole(jmapMailboxes, 'inbox')
@@ -400,31 +424,42 @@ export async function getRecentMailboxHeaders(
 
       // Skip querying empty secondary mailboxes every 1.5s when totalEmails is 0
       if (inboxBox && inboxBox.totalEmails === 0 && mailbox.address !== process.env.STALWART_USER) {
-        recentHeadersCache.set(key, { items: [], fetchedAt: Date.now() })
-        return []
+        const emptyRes: RecentHeadersResult = {
+          mailboxId: mailbox.id,
+          items: [],
+          oldestReceivedAtMs: 0,
+          completeWindow: true,
+          failed: false,
+        }
+        recentHeadersCache.set(key, { ...emptyRes, expiresAt: Date.now() + MAILBOX_TTL_MS })
+        return emptyRes
       }
 
-      const { methodResponses } = await callJmap(mailbox, [
+      const { methodResponses } = await callJmap(
+        mailbox,
         [
-          'Email/query',
-          {
-            filter,
-            sort: [{ property: 'receivedAt', isAscending: false }],
-            position: 0,
-            limit,
-            calculateTotal: false,
-          },
-          'q1',
+          [
+            'Email/query',
+            {
+              filter,
+              sort: [{ property: 'receivedAt', isAscending: false }],
+              position: 0,
+              limit,
+              calculateTotal: false,
+            },
+            'q1',
+          ],
+          [
+            'Email/get',
+            {
+              '#ids': { resultOf: 'q1', name: 'Email/query', path: '/ids' },
+              properties: ['id', 'subject', 'to', 'receivedAt', 'preview'],
+            },
+            'g1',
+          ],
         ],
-        [
-          'Email/get',
-          {
-            '#ids': { resultOf: 'q1', name: 'Email/query', path: '/ids' },
-            properties: ['id', 'subject', 'to', 'receivedAt', 'preview'],
-          },
-          'g1',
-        ],
-      ])
+        { retries: 1, timeoutMs: 8_000 }
+      )
 
       const list = (methodResponses.find((r) => r[2] === 'g1')?.[1]?.list as Record<string, unknown>[] | undefined) || []
       const items: RecentHeaderItem[] = list.map((item) => ({
@@ -435,8 +470,34 @@ export async function getRecentMailboxHeaders(
         receivedAt: String(item.receivedAt || ''),
         preview: String(item.preview || ''),
       }))
-      recentHeadersCache.set(key, { items, fetchedAt: Date.now() })
-      return items
+
+      let oldestMs: number | null = null
+      for (const it of items) {
+        const t = new Date(it.receivedAt).getTime()
+        if (!Number.isNaN(t) && (oldestMs === null || t < oldestMs)) {
+          oldestMs = t
+        }
+      }
+
+      const result: RecentHeadersResult = {
+        mailboxId: mailbox.id,
+        items,
+        oldestReceivedAtMs: oldestMs,
+        completeWindow: items.length < limit,
+        failed: false,
+      }
+      recentHeadersCache.set(key, { ...result, expiresAt: Date.now() + RECENT_HEADERS_TTL_MS })
+      return result
+    } catch {
+      const failRes: RecentHeadersResult = {
+        mailboxId: mailbox.id,
+        items: cached?.items || [],
+        oldestReceivedAtMs: cached?.oldestReceivedAtMs ?? null,
+        completeWindow: false,
+        failed: true,
+      }
+      recentHeadersCache.set(key, { ...failRes, expiresAt: Date.now() + RECENT_HEADERS_ERROR_TTL_MS })
+      return failRes
     } finally {
       recentHeadersInFlight.delete(key)
     }
@@ -444,6 +505,14 @@ export async function getRecentMailboxHeaders(
 
   recentHeadersInFlight.set(key, p)
   return p
+}
+
+export async function getRecentMailboxHeaders(
+  mailbox: MailboxConfig,
+  limit = 300
+): Promise<RecentHeaderItem[]> {
+  const res = await getRecentMailboxHeadersDetailed(mailbox, limit)
+  return res.items
 }
 
 export async function getMailboxFolderCounts(mailbox: MailboxConfig): Promise<FolderCounts> {
