@@ -8,8 +8,8 @@ if (!process.env.MONGODB_URI) {
 const uri = process.env.MONGODB_URI;
 
 const options = {
-  maxPoolSize: 50,
-  minPoolSize: 10,
+  maxPoolSize: 20,
+  minPoolSize: 2,
   serverSelectionTimeoutMS: 5000,
 };
 
