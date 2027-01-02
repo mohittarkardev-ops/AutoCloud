@@ -34,7 +34,7 @@ export async function GET(req: Request) {
 
   try {
     const mailboxes = (await listMailboxes()).filter((m) => m.active)
-    const upstream = await openStalwartEventStream(mailboxes[0] || null)
+    const upstream = await openStalwartEventStream(mailboxes[0] || null, req.signal)
     if (!upstream.body) {
       throw new Error('Upstream EventSource has no body')
     }

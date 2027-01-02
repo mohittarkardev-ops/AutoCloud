@@ -624,7 +624,10 @@ export async function purgeOlderThanMinutes(
   return { deleted, hasMore }
 }
 
-export async function openStalwartEventStream(mailbox?: MailboxConfig | null): Promise<Response> {
+export async function openStalwartEventStream(
+  mailbox?: MailboxConfig | null,
+  signal?: AbortSignal
+): Promise<Response> {
   const session = await fetchJmapSession(mailbox)
   if (!session.eventSourceUrl) {
     throw new Error('Stalwart EventSource URL is not available.')
@@ -640,5 +643,6 @@ export async function openStalwartEventStream(mailbox?: MailboxConfig | null): P
       Accept: 'text/event-stream',
     },
     cache: 'no-store',
+    signal,
   })
 }
