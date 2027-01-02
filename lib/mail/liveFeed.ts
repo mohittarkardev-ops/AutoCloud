@@ -38,6 +38,7 @@ let lastSyncAt = 0
 let inFlightSync: Promise<void> | null = null
 let indexesEnsured = false
 let lastUsedPurgeAt = 0
+let lastExpirySweepAt = 0
 
 async function ensureIndexes() {
   if (indexesEnsured) return
@@ -48,6 +49,8 @@ async function ensureIndexes() {
       col.createIndex({ registrationNo: 1 }, { unique: true }),
       col.createIndex({ updatedAt: -1 }),
       col.createIndex({ status: 1, updatedAt: -1 }),
+      col.createIndex({ status: 1, otpExpiresAt: 1 }),
+      col.createIndex({ status: 1, otpUsedAt: 1 }),
       col.createIndex({ otpExpiresAt: 1 }),
     ])
     indexesEnsured = true
@@ -150,7 +153,8 @@ function extractFormLink(text: string, html: string): string | null {
 export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
   if (!isStalwartConfigured()) return
   const now = Date.now()
-  if (!force && now - lastSyncAt < 2000) return
+  const minCooldown = force ? 1500 : 4000
+  if (now - lastSyncAt < minCooldown) return
   if (inFlightSync) return inFlightSync
 
   inFlightSync = (async () => {
@@ -168,7 +172,7 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
 
       const results = await Promise.all(
         mailboxes.map((mb) =>
-          queryEmails(mb, { allNonTrash: true, limit: 200, includeCounts: false })
+          queryEmails(mb, { allNonTrash: true, limit: 100, includeCounts: false })
         )
       )
 
@@ -268,6 +272,44 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
   return inFlightSync
 }
 
+function mapFeedDoc(d: Record<string, unknown>, nowMs: number): LiveFeedRow {
+  const hasActiveOtp =
+    d.status !== 'otp_used' &&
+    Boolean(d.otp && d.otpExpiresAt && new Date(String(d.otpExpiresAt)).getTime() > nowMs)
+  let status: LiveFeedStatus = (d.status as LiveFeedStatus) || 'link_received'
+  if (d.status === 'otp_used') status = 'otp_used'
+  else if (hasActiveOtp) status = 'otp_active'
+  else if (d.link) status = 'link_received'
+  else status = 'expired'
+
+  return {
+    id: String(d._id || ''),
+    registrationNo: String(d.registrationNo || ''),
+    proposalNo: d.proposalNo ? String(d.proposalNo) : undefined,
+    link: d.link ? String(d.link) : undefined,
+    linkReceivedAt: d.linkReceivedAt ? new Date(String(d.linkReceivedAt)).toISOString() : undefined,
+    otp: hasActiveOtp ? String(d.otp) : null,
+    otpReceivedAt: d.otpReceivedAt ? new Date(String(d.otpReceivedAt)).toISOString() : null,
+    otpExpiresAt: hasActiveOtp && d.otpExpiresAt ? new Date(String(d.otpExpiresAt)).toISOString() : null,
+    otpUsedAt: d.otpUsedAt ? new Date(String(d.otpUsedAt)).toISOString() : null,
+    status,
+    subject: d.subject ? String(d.subject) : undefined,
+    updatedAt: d.updatedAt ? new Date(String(d.updatedAt)).toISOString() : new Date().toISOString(),
+  }
+}
+
+/**
+ * O(1) indexed lookup by registrationNo for high-throughput worker /lookup calls.
+ */
+export async function getLiveFeedRowByReg(registrationNo: string): Promise<LiveFeedRow | null> {
+  const reg = registrationNo.trim().toUpperCase()
+  if (!reg) return null
+  await ensureIndexes()
+  const client = await clientPromise
+  const doc = await client.db(DB_NAME).collection(FEED_COLLECTION).findOne({ registrationNo: reg })
+  return doc ? mapFeedDoc(doc as Record<string, unknown>, Date.now()) : null
+}
+
 export async function getLiveFeedRows(
   search?: string,
   opts?: { status?: string; page?: number; limit?: number }
@@ -334,6 +376,13 @@ export async function purgeUsedOtpEmails(
     { $set: { stalwartRefs: [], purgedAt: new Date() } }
   )
 
+  // Keep live_otp_feed lean by pruning already-purged rows older than 3 days
+  const staleFeedCutoff = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000)
+  await col.deleteMany({
+    purgedAt: { $ne: null },
+    updatedAt: { $lt: staleFeedCutoff },
+  })
+
   return { purgedRows: docs.length, purgedEmails }
 }
 
@@ -349,25 +398,28 @@ export async function getLiveFeedPage(params: {
   const col = db.collection(FEED_COLLECTION)
   const now = new Date()
 
-  // Expire OTPs whose 60-second window has elapsed
-  await col.updateMany(
-    { otpExpiresAt: { $lte: now }, otp: { $ne: null } },
-    [
-      {
-        $set: {
-          otp: null,
-          otpExpiresAt: null,
-          status: {
-            $cond: [
-              { $eq: ['$status', 'otp_used'] },
-              'otp_used',
-              { $cond: [{ $ifNull: ['$link', false] }, 'link_received', 'expired'] },
-            ],
+  // Sweep expired OTPs at most once every 15s (read path already validates otpExpiresAt > now)
+  if (now.getTime() - lastExpirySweepAt >= 15_000) {
+    lastExpirySweepAt = now.getTime()
+    await col.updateMany(
+      { otpExpiresAt: { $lte: now }, otp: { $ne: null } },
+      [
+        {
+          $set: {
+            otp: null,
+            otpExpiresAt: null,
+            status: {
+              $cond: [
+                { $eq: ['$status', 'otp_used'] },
+                'otp_used',
+                { $cond: [{ $ifNull: ['$link', false] }, 'link_received', 'expired'] },
+              ],
+            },
           },
         },
-      },
-    ]
-  )
+      ]
+    )
+  }
 
   const baseFilter: Record<string, unknown> = {}
   if (params.search?.trim()) {
@@ -387,53 +439,53 @@ export async function getLiveFeedPage(params: {
   const limit = Math.min(200, Math.max(10, params.limit ?? 50))
   const skip = (page - 1) * limit
 
-  const [docs, total, allCount, activeCount, linkCount, usedCount, expiredCount] = await Promise.all([
-    col.find(queryFilter).sort({ updatedAt: -1 }).skip(skip).limit(limit).toArray(),
-    col.countDocuments(queryFilter),
-    col.countDocuments(baseFilter),
-    col.countDocuments({ ...baseFilter, status: 'otp_active', otpExpiresAt: { $gt: now } }),
-    col.countDocuments({ ...baseFilter, status: 'link_received' }),
-    col.countDocuments({ ...baseFilter, status: 'otp_used' }),
-    col.countDocuments({ ...baseFilter, status: 'expired' }),
-  ])
-
-  const rows: LiveFeedRow[] = docs.map((d) => {
-    const hasActiveOtp =
-      d.status !== 'otp_used' &&
-      Boolean(d.otp && d.otpExpiresAt && new Date(d.otpExpiresAt).getTime() > now.getTime())
-    let status: LiveFeedStatus = (d.status as LiveFeedStatus) || 'link_received'
-    if (d.status === 'otp_used') status = 'otp_used'
-    else if (hasActiveOtp) status = 'otp_active'
-    else if (d.link) status = 'link_received'
-    else status = 'expired'
-
-    return {
-      id: d._id.toString(),
-      registrationNo: String(d.registrationNo || ''),
-      proposalNo: d.proposalNo ? String(d.proposalNo) : undefined,
-      link: d.link ? String(d.link) : undefined,
-      linkReceivedAt: d.linkReceivedAt ? new Date(d.linkReceivedAt).toISOString() : undefined,
-      otp: hasActiveOtp ? String(d.otp) : null,
-      otpReceivedAt: d.otpReceivedAt ? new Date(d.otpReceivedAt).toISOString() : null,
-      otpExpiresAt: hasActiveOtp && d.otpExpiresAt ? new Date(d.otpExpiresAt).toISOString() : null,
-      otpUsedAt: d.otpUsedAt ? new Date(d.otpUsedAt).toISOString() : null,
-      status,
-      subject: d.subject ? String(d.subject) : undefined,
-      updatedAt: d.updatedAt ? new Date(d.updatedAt).toISOString() : new Date().toISOString(),
-    }
+  const pipeline: Record<string, unknown>[] = []
+  if (Object.keys(baseFilter).length > 0) pipeline.push({ $match: baseFilter })
+  pipeline.push({
+    $group: {
+      _id: {
+        $cond: [
+          {
+            $and: [
+              { $eq: ['$status', 'otp_active'] },
+              { $lte: ['$otpExpiresAt', now] },
+            ],
+          },
+          { $cond: [{ $ifNull: ['$link', false] }, 'link_received', 'expired'] },
+          '$status',
+        ],
+      },
+      count: { $sum: 1 },
+    },
   })
 
-  return {
-    rows,
-    total,
-    counts: {
-      all: allCount,
-      otp_active: activeCount,
-      link_received: linkCount,
-      otp_used: usedCount,
-      expired: expiredCount,
-    },
+  const [docs, grouped] = await Promise.all([
+    col.find(queryFilter).sort({ updatedAt: -1 }).skip(skip).limit(limit).toArray(),
+    col.aggregate<{ _id: string; count: number }>(pipeline).toArray(),
+  ])
+
+  const counts: LiveFeedCounts = {
+    all: 0,
+    otp_active: 0,
+    link_received: 0,
+    otp_used: 0,
+    expired: 0,
   }
+  for (const g of grouped) {
+    const c = Number(g.count || 0)
+    counts.all += c
+    if (g._id === 'otp_active') counts.otp_active += c
+    else if (g._id === 'link_received') counts.link_received += c
+    else if (g._id === 'otp_used') counts.otp_used += c
+    else if (g._id === 'expired') counts.expired += c
+  }
+  const total =
+    !params.status || params.status === 'all'
+      ? counts.all
+      : counts[params.status as keyof LiveFeedCounts] ?? 0
+
+  const rows: LiveFeedRow[] = docs.map((d) => mapFeedDoc(d as Record<string, unknown>, now.getTime()))
+  return { rows, total, counts }
 }
 
 export async function ingestWebhookEmail(input: {

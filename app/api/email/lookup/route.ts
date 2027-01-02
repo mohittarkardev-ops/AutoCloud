@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import clientPromise from '@/lib/mongodb'
-import { getLiveFeedRows, markOtpUsed, syncLiveFeedFromStalwart } from '@/lib/mail/liveFeed'
+import { getLiveFeedRowByReg, markOtpUsed, syncLiveFeedFromStalwart } from '@/lib/mail/liveFeed'
 import { listMailboxes, requireEmailSession } from '@/lib/mail/permissions'
 import { getEmailById, isStalwartConfigured, queryEmails } from '@/lib/mail/stalwart'
 
@@ -136,8 +136,7 @@ async function handleLookup(req: Request, params: {
   if (regMatch && !params.regex && (params.extract === 'otp' || params.extract === 'link')) {
     try {
       await syncLiveFeedFromStalwart(false)
-      const feedRows = await getLiveFeedRows(regMatch[1])
-      const row = feedRows[0]
+      const row = await getLiveFeedRowByReg(regMatch[1])
       if (row) {
         const afterMs = params.after ? new Date(params.after).getTime() : 0
         if (params.extract === 'otp' && row.otp && row.otpExpiresAt) {

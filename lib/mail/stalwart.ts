@@ -58,7 +58,8 @@ function buildAuthHeader(mailbox?: MailboxConfig | null): string {
 
 async function fetchWithRetry(url: string, init: RequestInit, retries = 3): Promise<Response> {
   for (let attempt = 0; attempt <= retries; attempt++) {
-    const res = await fetch(url, init)
+    const signal = init.signal || AbortSignal.timeout(15_000)
+    const res = await fetch(url, { ...init, signal })
     if (res.status !== 429 && res.status !== 503) {
       return res
     }
@@ -67,7 +68,7 @@ async function fetchWithRetry(url: string, init: RequestInit, retries = 3): Prom
     const delayMs = retryAfterSec > 0 ? Math.min(3000, retryAfterSec * 1000) : 400 * (attempt + 1)
     await new Promise((r) => setTimeout(r, delayMs))
   }
-  return fetch(url, init)
+  return fetch(url, { ...init, signal: init.signal || AbortSignal.timeout(15_000) })
 }
 
 async function fetchJmapSession(mailbox?: MailboxConfig | null): Promise<JmapSession> {

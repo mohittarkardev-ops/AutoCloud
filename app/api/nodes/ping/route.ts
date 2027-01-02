@@ -4,6 +4,10 @@ import clientPromise from '@/lib/mongodb';
 import { ObjectId } from 'mongodb';
 import { queueStatusUpdate } from '@/lib/batchUpdater';
 
+const WORKFLOW_CACHE_TTL_MS = 15_000;
+const workflowCache = new Map<string, { doc: unknown; cachedAt: number }>();
+let deviceIndexEnsured = false;
+
 export async function POST(req: Request) {
   try {
     const body = await req.json();
@@ -19,10 +23,17 @@ export async function POST(req: Request) {
     const db = client.db("automation_db");
     const devicesCollection = db.collection("devices");
     const workflowsCollection = db.collection("workflows");
+    if (!deviceIndexEnsured) {
+      deviceIndexEnsured = true;
+      devicesCollection.createIndex({ hardwareId: 1 }, { unique: true }).catch(() => {});
+    }
     const currentTime = new Date();
     const now = currentTime.getTime();
 
-    const existingDevice = await devicesCollection.findOne({ hardwareId });
+    const existingDevice = await devicesCollection.findOne(
+      { hardwareId },
+      { projection: { status: 1, maxInstances: 1, liveMetrics: 1, pendingCommands: 1, assignedWorkflow: 1, hostname: 1 } }
+    );
 
     if (!existingDevice) {
       // ✂️ Naye registration mein bhi liveStatus nahi banega
@@ -97,8 +108,18 @@ export async function POST(req: Request) {
       let fullWorkflowData = existingDevice.assignedWorkflow;
       if (fullWorkflowData && fullWorkflowData.id) {
         try {
-          const actualWorkflow = await workflowsCollection.findOne({ _id: new ObjectId(fullWorkflowData.id) });
-          if (actualWorkflow) fullWorkflowData = actualWorkflow; 
+          const wfId = String(fullWorkflowData.id);
+          const cached = workflowCache.get(wfId);
+          if (cached && now - cached.cachedAt < WORKFLOW_CACHE_TTL_MS) {
+            fullWorkflowData = cached.doc;
+          } else {
+            const actualWorkflow = await workflowsCollection.findOne({ _id: new ObjectId(wfId) });
+            if (actualWorkflow) {
+              fullWorkflowData = actualWorkflow;
+              if (workflowCache.size > 50) workflowCache.clear();
+              workflowCache.set(wfId, { doc: actualWorkflow, cachedAt: now });
+            }
+          }
         } catch (e) { console.error("Workflow error:", e); }
       }
 

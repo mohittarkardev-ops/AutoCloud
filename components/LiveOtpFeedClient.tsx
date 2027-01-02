@@ -98,35 +98,65 @@ export default function LiveOtpFeedClient() {
     return () => clearTimeout(timer)
   }, [fetchFeed, search])
 
-  // Real-time SSE listener + 5s fallback poll (pauses when tab is hidden)
+  // Real-time SSE listener (throttled to prevent email burst storms) + fallback poll
   useEffect(() => {
     let es: EventSource | null = null
+    let sseConnected = false
+    let lastSseFetchAt = 0
+    let sseTimer: ReturnType<typeof setTimeout> | null = null
+
+    const scheduleSseRefresh = () => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      const elapsed = Date.now() - lastSseFetchAt
+      if (elapsed >= 3500) {
+        lastSseFetchAt = Date.now()
+        fetchRef.current({ background: true })
+      } else if (!sseTimer) {
+        sseTimer = setTimeout(() => {
+          sseTimer = null
+          lastSseFetchAt = Date.now()
+          fetchRef.current({ background: true })
+        }, 3500 - elapsed)
+      }
+    }
+
     try {
       es = new EventSource('/api/email/events')
-      es.onopen = () => setLiveConnected(true)
-      es.addEventListener('state', () => {
-        fetchRef.current({ force: true, background: true })
-      })
+      es.onopen = () => {
+        sseConnected = true
+        setLiveConnected(true)
+      }
+      es.addEventListener('state', scheduleSseRefresh)
       es.addEventListener('status', (ev) => {
         try {
           const parsed = JSON.parse((ev as MessageEvent).data)
-          setLiveConnected(Boolean(parsed.connected))
+          sseConnected = Boolean(parsed.connected)
+          setLiveConnected(sseConnected)
         } catch {
+          sseConnected = false
           setLiveConnected(false)
         }
       })
-      es.onerror = () => setLiveConnected(false)
+      es.onerror = () => {
+        sseConnected = false
+        setLiveConnected(false)
+      }
     } catch {
+      sseConnected = false
       setLiveConnected(false)
     }
 
     const poll = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return
+      // Skip 12s poll when SSE is healthy; fallback poll at 30s if SSE is down/idle
+      if (sseConnected && Date.now() - lastSseFetchAt < 25000) return
+      lastSseFetchAt = Date.now()
       fetchRef.current({ background: true })
-    }, 5000)
+    }, 10000)
 
     return () => {
       es?.close()
+      if (sseTimer) clearTimeout(sseTimer)
       clearInterval(poll)
     }
   }, [])
