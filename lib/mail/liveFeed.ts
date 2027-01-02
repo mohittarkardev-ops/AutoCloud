@@ -395,8 +395,8 @@ export async function purgeUsedOtpEmails(
     }
   }
 
-  // Always prune live_otp_feed records older than 24 hours even when docs.length === 0
-  const staleFeedCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000)
+  // Always prune live_otp_feed records older than 2 hours even when docs.length === 0
+  const staleFeedCutoff = new Date(Date.now() - 2 * 60 * 60 * 1000)
   await col.deleteMany({
     updatedAt: { $lt: staleFeedCutoff },
   })
