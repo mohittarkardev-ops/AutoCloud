@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import clientPromise from '@/lib/mongodb'
 import { getLiveFeedRowByReg, markOtpUsed } from '@/lib/mail/liveFeed'
 import { listMailboxes, requireEmailSession } from '@/lib/mail/permissions'
-import { getEmailById, isStalwartConfigured, queryEmails } from '@/lib/mail/stalwart'
+import { getEmailById, getRecentMailboxHeaders, isStalwartConfigured, queryEmails } from '@/lib/mail/stalwart'
 
 function extractOtp(text: string, customRegex?: string): string | null {
   if (customRegex) {
@@ -182,36 +182,26 @@ async function handleLookup(req: Request, params: {
     return NextResponse.json({ success: true, found: false, message: 'No active mailboxes' })
   }
 
-  const jmapQuery = regMatch && !params.regex ? regMatch[1] : params.query
-  const results = await Promise.all(
-    selected.map((mb) =>
-      queryEmails(mb, {
-        q: jmapQuery,
-        allNonTrash: true,
-        limit: 6,
-        includeCounts: false,
-      }).catch(() => ({ emails: [] as Array<{ id: string; mailboxId: string; subject: string; preview: string; receivedAt: string }> }))
-    )
-  )
-
   const afterMs = params.after ? new Date(params.after).getTime() : 0
-  const candidates = results
-    .flatMap((r) => r.emails)
-    .filter((e) => !afterMs || new Date(e.receivedAt).getTime() >= afterMs)
-    .sort((a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime())
 
-  for (const item of candidates) {
+  // Helper to evaluate a candidate summary/header item (quick OTP from subject/preview, or full Email/get)
+  const tryMatchCandidate = async (item: {
+    id: string
+    mailboxId: string
+    subject: string
+    preview: string
+    receivedAt: string
+  }) => {
     const mb = selected.find((m) => m.id === item.mailboxId)
-    if (!mb) continue
+    if (!mb) return null
 
-    // Fast 1-roundtrip check on subject/preview before fetching full email body
     const subjLower = (item.subject || '').toLowerCase()
     if (
       (params.extract === 'otp' || params.extract === 'link') &&
       !params.regex &&
       (subjLower.includes('policy no') || subjLower.includes('gic policy'))
     ) {
-      continue
+      return null
     }
     if (params.extract === 'otp' && !params.regex) {
       const quickOtp = extractOtp(`${item.subject}\n${item.preview || ''}`)
@@ -229,7 +219,7 @@ async function handleLookup(req: Request, params: {
     }
 
     const detail = await getEmailById(mb, item.id)
-    if (!detail) continue
+    if (!detail) return null
 
     const rawBody = detail.textBody || detail.htmlBody || ''
     const plain = `${detail.subject}\n${rawBody.replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ')}`
@@ -269,6 +259,56 @@ async function handleLookup(req: Request, params: {
         receivedAt: detail.receivedAt,
       })
     }
+    return null
+  }
+
+  // Primary zero-lag path: scan shared 1.5s cache of newest 250 headers in RAM (bypasses Stalwart FTS index delay)
+  if (regMatch) {
+    const regUpper = regMatch[1].toUpperCase()
+    const regLower = regUpper.toLowerCase()
+    const headerBatches = await Promise.all(
+      selected.map((mb) => getRecentMailboxHeaders(mb, 250).catch(() => []))
+    )
+    const recentMatches = headerBatches
+      .flat()
+      .filter((em) => {
+        if (afterMs && new Date(em.receivedAt).getTime() < afterMs) return false
+        const toHit = em.to.some((p) => p.email.toLowerCase().includes(regLower))
+        if (toHit) return true
+        return (
+          em.subject.toUpperCase().includes(regUpper) ||
+          em.preview.toUpperCase().includes(regUpper)
+        )
+      })
+      .sort((a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime())
+
+    for (const item of recentMatches) {
+      const res = await tryMatchCandidate(item)
+      if (res) return res
+    }
+  }
+
+  // Fallback JMAP search (only for older emails outside the newest 250 headers or non-reg queries)
+  const jmapQuery = regMatch && !params.regex ? regMatch[1] : params.query
+  const results = await Promise.all(
+    selected.map((mb) =>
+      queryEmails(mb, {
+        q: jmapQuery,
+        allNonTrash: true,
+        limit: 6,
+        includeCounts: false,
+      }).catch(() => ({ emails: [] as Array<{ id: string; mailboxId: string; subject: string; preview: string; receivedAt: string }> }))
+    )
+  )
+
+  const candidates = results
+    .flatMap((r) => r.emails)
+    .filter((e) => !afterMs || new Date(e.receivedAt).getTime() >= afterMs)
+    .sort((a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime())
+
+  for (const item of candidates) {
+    const res = await tryMatchCandidate(item)
+    if (res) return res
   }
 
   return NextResponse.json({ success: true, found: false })

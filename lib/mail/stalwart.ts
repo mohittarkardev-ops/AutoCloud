@@ -28,10 +28,35 @@ interface JmapMailbox {
   unreadEmails: number
 }
 
+interface RecentHeaderItem {
+  id: string
+  mailboxId: string
+  subject: string
+  to: EmailParticipant[]
+  receivedAt: string
+  preview: string
+}
+
 const sessionCache = new Map<string, JmapSession>()
 const mailboxCache = new Map<string, { list: JmapMailbox[]; fetchedAt: number }>()
+const recentHeadersCache = new Map<string, { items: RecentHeaderItem[]; fetchedAt: number }>()
+const recentHeadersInFlight = new Map<string, Promise<RecentHeaderItem[]>>()
 const SESSION_TTL_MS = 5 * 60 * 1000
 const MAILBOX_TTL_MS = 60 * 1000
+const RECENT_HEADERS_TTL_MS = 1500
+
+function rewriteOrigin(targetUrl: string | undefined, baseUrl: string): string | undefined {
+  if (!targetUrl) return targetUrl
+  try {
+    const t = new URL(targetUrl, baseUrl)
+    const b = new URL(baseUrl)
+    t.protocol = b.protocol
+    t.host = b.host
+    return t.toString()
+  } catch {
+    return targetUrl
+  }
+}
 
 export function getStalwartBaseUrl(): string {
   return (process.env.STALWART_URL || '').trim().replace(/\/+$/, '')
@@ -116,8 +141,8 @@ async function fetchJmapSession(mailbox?: MailboxConfig | null): Promise<JmapSes
 
   const data = await res.json()
   const session: JmapSession = {
-    apiUrl: data.apiUrl || `${baseUrl}/jmap`,
-    eventSourceUrl: data.eventSourceUrl,
+    apiUrl: rewriteOrigin(data.apiUrl, baseUrl) || `${baseUrl}/jmap`,
+    eventSourceUrl: rewriteOrigin(data.eventSourceUrl, baseUrl),
     primaryAccounts: data.primaryAccounts || {},
     fetchedAt: Date.now(),
   }
@@ -353,6 +378,72 @@ export async function queryEmails(
     total: Number(queryResp.total ?? emails.length),
     counts,
   }
+}
+
+export async function getRecentMailboxHeaders(
+  mailbox: MailboxConfig,
+  limit = 250
+): Promise<RecentHeaderItem[]> {
+  const key = mailbox.id
+  const cached = recentHeadersCache.get(key)
+  if (cached && Date.now() - cached.fetchedAt < RECENT_HEADERS_TTL_MS) {
+    return cached.items
+  }
+  const existing = recentHeadersInFlight.get(key)
+  if (existing) return existing
+
+  const p = (async () => {
+    try {
+      const jmapMailboxes = await getJmapMailboxes(mailbox)
+      const inboxBox = findMailboxByRole(jmapMailboxes, 'inbox')
+      const filter: Record<string, unknown> = inboxBox ? { inMailbox: inboxBox.id } : {}
+
+      // Skip querying empty secondary mailboxes every 1.5s when totalEmails is 0
+      if (inboxBox && inboxBox.totalEmails === 0 && mailbox.address !== process.env.STALWART_USER) {
+        recentHeadersCache.set(key, { items: [], fetchedAt: Date.now() })
+        return []
+      }
+
+      const { methodResponses } = await callJmap(mailbox, [
+        [
+          'Email/query',
+          {
+            filter,
+            sort: [{ property: 'receivedAt', isAscending: false }],
+            position: 0,
+            limit,
+            calculateTotal: false,
+          },
+          'q1',
+        ],
+        [
+          'Email/get',
+          {
+            '#ids': { resultOf: 'q1', name: 'Email/query', path: '/ids' },
+            properties: ['id', 'subject', 'to', 'receivedAt', 'preview'],
+          },
+          'g1',
+        ],
+      ])
+
+      const list = (methodResponses.find((r) => r[2] === 'g1')?.[1]?.list as Record<string, unknown>[] | undefined) || []
+      const items: RecentHeaderItem[] = list.map((item) => ({
+        id: String(item.id),
+        mailboxId: mailbox.id,
+        subject: String(item.subject || ''),
+        to: mapParticipants(item.to),
+        receivedAt: String(item.receivedAt || ''),
+        preview: String(item.preview || ''),
+      }))
+      recentHeadersCache.set(key, { items, fetchedAt: Date.now() })
+      return items
+    } finally {
+      recentHeadersInFlight.delete(key)
+    }
+  })()
+
+  recentHeadersInFlight.set(key, p)
+  return p
 }
 
 export async function getMailboxFolderCounts(mailbox: MailboxConfig): Promise<FolderCounts> {
