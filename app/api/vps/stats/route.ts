@@ -90,6 +90,57 @@ async function readTopProcesses() {
   }
 }
 
+async function readDockerStalwart() {
+  if (process.platform !== 'linux') return null
+  try {
+    const { stdout } = await execFileAsync(
+      'docker',
+      ['stats', '--no-stream', '--format', '{{json .}}', 'stalwart-mail'],
+      { timeout: 3500 }
+    )
+    const line = stdout.trim().split('\n')[0]
+    if (!line) return null
+    const parsed = JSON.parse(line)
+    return {
+      name: String(parsed.Name || 'stalwart-mail'),
+      cpuPerc: String(parsed.CPUPerc || '0%'),
+      memUsage: String(parsed.MemUsage || ''),
+      memPerc: String(parsed.MemPerc || '0%'),
+      blockIO: String(parsed.BlockIO || ''),
+      pids: String(parsed.PIDs || ''),
+    }
+  } catch {
+    return null
+  }
+}
+
+async function readPm2Status() {
+  if (process.platform !== 'linux') return null
+  try {
+    const { stdout } = await execFileAsync('pm2', ['jlist'], { timeout: 3000 })
+    const arr = JSON.parse(stdout)
+    if (!Array.isArray(arr)) return null
+    return arr.map((p) => ({
+      name: String(p.name || ''),
+      status: String(p.pm2_env?.status || 'unknown'),
+      restarts: Number(p.pm2_env?.restart_time || 0),
+      uptimeMs: p.pm2_env?.pm_uptime ? Math.max(0, Date.now() - Number(p.pm2_env.pm_uptime)) : 0,
+    }))
+  } catch {
+    return null
+  }
+}
+
+async function checkCleanupCron() {
+  if (process.platform !== 'linux') return null
+  try {
+    const { stdout } = await execFileAsync('crontab', ['-l'], { timeout: 2000 })
+    return stdout.includes('/api/email/cleanup-used')
+  } catch {
+    return false
+  }
+}
+
 export async function GET() {
   const authErr = await requireEmailSession({ adminOnly: true })
   if (authErr) return authErr
@@ -97,8 +148,11 @@ export async function GET() {
   try {
     const mem = readLinuxMemInfo()
     const disk = readDiskStats()
-    const [processes, mongoStats, mailCounts] = await Promise.all([
+    const [processes, docker, pm2, cronActive, mongoStats, mailCounts] = await Promise.all([
       readTopProcesses(),
+      readDockerStalwart(),
+      readPm2Status(),
+      checkCleanupCron(),
       (async () => {
         try {
           const db = (await clientPromise).db('automation_db')
@@ -143,6 +197,9 @@ export async function GET() {
       mem,
       disk,
       processes,
+      docker,
+      pm2,
+      cronActive,
       mongo: mongoStats,
       mail: mailCounts,
     })
@@ -158,7 +215,9 @@ export async function POST(req: Request) {
 
   try {
     const body = await req.json().catch(() => ({}))
-    if (body?.action === 'cleanup_mail') {
+    const action = String(body?.action || '')
+
+    if (action === 'cleanup_mail') {
       const hours = Math.max(0, Number(body?.maxAgeHours ?? 2))
       const otpRes = await purgeUsedOtpEmails(5)
       let oldDeleted = 0
@@ -179,6 +238,22 @@ export async function POST(req: Request) {
       }
       return NextResponse.json({ success: true, ...otpRes, oldDeleted, hasMore })
     }
+
+    if (action === 'prune_feed') {
+      const db = (await clientPromise).db('automation_db')
+      const cutoff2h = new Date(Date.now() - 2 * 60 * 60 * 1000)
+      const res = await db.collection('live_otp_feed').deleteMany({ updatedAt: { $lt: cutoff2h } })
+      return NextResponse.json({ success: true, deletedDocs: res.deletedCount })
+    }
+
+    if (action === 'restart_stalwart') {
+      if (process.platform !== 'linux') {
+        return NextResponse.json({ success: false, message: 'Only available on Linux VPS' }, { status: 400 })
+      }
+      await execFileAsync('docker', ['restart', 'stalwart-mail'], { timeout: 20_000 })
+      return NextResponse.json({ success: true, message: 'Stalwart mail container restarted cleanly.' })
+    }
+
     return NextResponse.json({ success: false, message: 'Unknown action' }, { status: 400 })
   } catch (e) {
     return NextResponse.json(
