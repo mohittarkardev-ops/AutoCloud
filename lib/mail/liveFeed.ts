@@ -153,7 +153,7 @@ function extractFormLink(text: string, html: string): string | null {
 export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
   if (!isStalwartConfigured()) return
   const now = Date.now()
-  const minCooldown = force ? 1500 : 4000
+  const minCooldown = force ? 3000 : 10_000
   if (now - lastSyncAt < minCooldown) return
   if (inFlightSync) return inFlightSync
 
@@ -172,7 +172,9 @@ export async function syncLiveFeedFromStalwart(force = false): Promise<void> {
 
       const results = await Promise.all(
         mailboxes.map((mb) =>
-          queryEmails(mb, { allNonTrash: true, limit: 100, includeCounts: false })
+          queryEmails(mb, { allNonTrash: true, limit: 25, includeCounts: false }).catch(() => ({
+            emails: [] as Array<{ id: string; mailboxId: string }>,
+          }))
         )
       )
 
@@ -393,10 +395,9 @@ export async function purgeUsedOtpEmails(
     )
   }
 
-  // Keep live_otp_feed lean by pruning already-purged rows older than 3 days
-  const staleFeedCutoff = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000)
+  // Keep live_otp_feed small & lean by pruning records older than 24 hours
+  const staleFeedCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000)
   await col.deleteMany({
-    purgedAt: { $ne: null },
     updatedAt: { $lt: staleFeedCutoff },
   })
 
@@ -555,21 +556,29 @@ export async function ingestWebhookEmail(input: {
   return { ingested: true, registrationNo: reg, hasOtp: Boolean(otp), hasLink: Boolean(link) }
 }
 
-export async function markOtpUsed(registrationNo: string): Promise<void> {
+export async function markOtpUsed(registrationNo: string, stalwartRef?: string): Promise<void> {
   if (!registrationNo) return
+  const reg = registrationNo.trim().toUpperCase()
   const client = await clientPromise
   const db = client.db(DB_NAME)
+  const update: Record<string, unknown> = {
+    $set: {
+      registrationNo: reg,
+      status: 'otp_used',
+      otp: null,
+      otpExpiresAt: null,
+      otpUsedAt: new Date(),
+      updatedAt: new Date(),
+    },
+    $setOnInsert: { createdAt: new Date() },
+  }
+  if (stalwartRef) {
+    update.$addToSet = { stalwartRefs: stalwartRef }
+  }
   await db.collection(FEED_COLLECTION).updateOne(
-    { registrationNo: registrationNo.trim().toUpperCase() },
-    {
-      $set: {
-        status: 'otp_used',
-        otp: null,
-        otpExpiresAt: null,
-        otpUsedAt: new Date(),
-        updatedAt: new Date(),
-      },
-    }
+    { registrationNo: reg },
+    update,
+    { upsert: true }
   )
 }
 

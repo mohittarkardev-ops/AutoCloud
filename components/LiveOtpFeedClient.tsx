@@ -98,74 +98,23 @@ export default function LiveOtpFeedClient() {
     return () => clearTimeout(timer)
   }, [fetchFeed, search])
 
-  // Real-time SSE listener (throttled to prevent email burst storms) + fallback poll
+  // Minimal visible-tab 15s poll (no persistent SSE stream to save server RAM)
   useEffect(() => {
-    let es: EventSource | null = null
-    let sseConnected = false
-    let lastSseFetchAt = 0
-    let sseTimer: ReturnType<typeof setTimeout> | null = null
-
-    const scheduleSseRefresh = () => {
-      if (typeof document !== 'undefined' && document.hidden) return
-      const elapsed = Date.now() - lastSseFetchAt
-      if (elapsed >= 3500) {
-        lastSseFetchAt = Date.now()
-        fetchRef.current({ background: true })
-      } else if (!sseTimer) {
-        sseTimer = setTimeout(() => {
-          sseTimer = null
-          lastSseFetchAt = Date.now()
-          fetchRef.current({ background: true })
-        }, 3500 - elapsed)
-      }
-    }
-
-    try {
-      es = new EventSource('/api/email/events')
-      es.onopen = () => {
-        sseConnected = true
-        setLiveConnected(true)
-      }
-      es.addEventListener('state', scheduleSseRefresh)
-      es.addEventListener('status', (ev) => {
-        try {
-          const parsed = JSON.parse((ev as MessageEvent).data)
-          sseConnected = Boolean(parsed.connected)
-          setLiveConnected(sseConnected)
-        } catch {
-          sseConnected = false
-          setLiveConnected(false)
-        }
-      })
-      es.onerror = () => {
-        sseConnected = false
-        setLiveConnected(false)
-      }
-    } catch {
-      sseConnected = false
-      setLiveConnected(false)
-    }
-
+    setLiveConnected(false)
     const poll = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return
-      // Skip 12s poll when SSE is healthy; fallback poll at 30s if SSE is down/idle
-      if (sseConnected && Date.now() - lastSseFetchAt < 25000) return
-      lastSseFetchAt = Date.now()
       fetchRef.current({ background: true })
-    }, 10000)
+    }, 15000)
 
-    return () => {
-      es?.close()
-      if (sseTimer) clearTimeout(sseTimer)
-      clearInterval(poll)
-    }
+    return () => clearInterval(poll)
   }, [])
 
-  // 1s client countdown tick for 60s OTP expiry
+  // 1s client countdown tick only while active OTPs exist on screen
   useEffect(() => {
+    if (counts.otp_active <= 0) return
     const tick = setInterval(() => setNowMs(Date.now()), 1000)
     return () => clearInterval(tick)
-  }, [])
+  }, [counts.otp_active])
 
   const copyText = async (key: string, text: string) => {
     try {

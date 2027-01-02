@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import clientPromise from '@/lib/mongodb'
-import { getLiveFeedRowByReg, markOtpUsed, syncLiveFeedFromStalwart } from '@/lib/mail/liveFeed'
+import { getLiveFeedRowByReg, markOtpUsed } from '@/lib/mail/liveFeed'
 import { listMailboxes, requireEmailSession } from '@/lib/mail/permissions'
 import { getEmailById, isStalwartConfigured, queryEmails } from '@/lib/mail/stalwart'
 
@@ -131,11 +131,10 @@ async function handleLookup(req: Request, params: {
     )
   }
 
-  // Fast path: check debounced Stalwart sync + MongoDB live_otp_feed first (low server load)
+  // Fast path: 1ms MongoDB index check (for webhook-ingested mails) — NO heavy bulk Stalwart sync
   const regMatch = params.query.match(/\b([A-Z]{2}\d{1,2}[A-Z]{1,3}\d{3,4})\b/i)
   if (regMatch && !params.regex && (params.extract === 'otp' || params.extract === 'link')) {
     try {
-      await syncLiveFeedFromStalwart(false)
       const row = await getLiveFeedRowByReg(regMatch[1])
       if (row) {
         const afterMs = params.after ? new Date(params.after).getTime() : 0
@@ -183,14 +182,15 @@ async function handleLookup(req: Request, params: {
     return NextResponse.json({ success: true, found: false, message: 'No active mailboxes' })
   }
 
+  const jmapQuery = regMatch && !params.regex ? regMatch[1] : params.query
   const results = await Promise.all(
     selected.map((mb) =>
       queryEmails(mb, {
-        q: params.query,
+        q: jmapQuery,
         allNonTrash: true,
-        limit: 10,
+        limit: 6,
         includeCounts: false,
-      })
+      }).catch(() => ({ emails: [] as Array<{ id: string; mailboxId: string; subject: string; preview: string; receivedAt: string }> }))
     )
   )
 
@@ -203,6 +203,31 @@ async function handleLookup(req: Request, params: {
   for (const item of candidates) {
     const mb = selected.find((m) => m.id === item.mailboxId)
     if (!mb) continue
+
+    // Fast 1-roundtrip check on subject/preview before fetching full email body
+    const subjLower = (item.subject || '').toLowerCase()
+    if (
+      (params.extract === 'otp' || params.extract === 'link') &&
+      !params.regex &&
+      (subjLower.includes('policy no') || subjLower.includes('gic policy'))
+    ) {
+      continue
+    }
+    if (params.extract === 'otp' && !params.regex) {
+      const quickOtp = extractOtp(`${item.subject}\n${item.preview || ''}`)
+      if (quickOtp) {
+        if (regMatch) markOtpUsed(regMatch[1], `${mb.id}:${item.id}`).catch(() => {})
+        return NextResponse.json({
+          success: true,
+          found: true,
+          value: quickOtp,
+          emailId: item.id,
+          subject: item.subject,
+          receivedAt: item.receivedAt,
+        })
+      }
+    }
+
     const detail = await getEmailById(mb, item.id)
     if (!detail) continue
 
@@ -212,6 +237,7 @@ async function handleLookup(req: Request, params: {
     if (params.extract === 'otp') {
       const otp = extractOtp(plain, params.regex)
       if (otp) {
+        if (regMatch) markOtpUsed(regMatch[1], `${mb.id}:${detail.id}`).catch(() => {})
         return NextResponse.json({
           success: true,
           found: true,
