@@ -43,8 +43,8 @@ async function handleCleanup(req: Request) {
   const mins = Math.max(1, Number(url.searchParams.get('minutes') || 5) || 5)
   const maxAgeHours = url.searchParams.has('maxAgeHours')
     ? Math.max(0, Number(url.searchParams.get('maxAgeHours')) || 0)
-    : 6
-  const batches = Math.min(20, Math.max(1, Number(url.searchParams.get('batches') || 10) || 10))
+    : 2
+  const batches = Math.min(20, Math.max(1, Number(url.searchParams.get('batches') || 20) || 20))
   const purgeAll = url.searchParams.get('purgeAll') === '1'
 
   const result = await purgeUsedOtpEmails(mins)
