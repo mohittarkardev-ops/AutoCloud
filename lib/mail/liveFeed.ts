@@ -363,18 +363,35 @@ export async function purgeUsedOtpEmails(
 
   const mailboxes = await listMailboxes()
   let purgedEmails = 0
+  const succeededMbIds = new Set<string>()
   for (const [mbId, ids] of byMailbox.entries()) {
     const mb = mailboxes.find((m) => m.id === mbId)
-    if (!mb || ids.length === 0) continue
-    await updateEmails(mb, Array.from(new Set(ids)), 'destroy')
-    purgedEmails += ids.length
+    if (!mb || ids.length === 0) {
+      succeededMbIds.add(mbId)
+      continue
+    }
+    try {
+      const uniqueIds = Array.from(new Set(ids))
+      await updateEmails(mb, uniqueIds, 'destroy')
+      purgedEmails += uniqueIds.length
+      succeededMbIds.add(mbId)
+    } catch (err) {
+      console.error(`purgeUsedOtpEmails failed for mailbox ${mb.address}:`, err)
+    }
   }
 
-  const docIds = docs.map((d) => d._id)
-  await col.updateMany(
-    { _id: { $in: docIds } },
-    { $set: { stalwartRefs: [], purgedAt: new Date() } }
-  )
+  const docIds = docs
+    .filter((d) => {
+      const refs = Array.isArray(d.stalwartRefs) ? (d.stalwartRefs as string[]) : []
+      return refs.every((r) => succeededMbIds.has(r.slice(0, r.indexOf(':'))))
+    })
+    .map((d) => d._id)
+  if (docIds.length > 0) {
+    await col.updateMany(
+      { _id: { $in: docIds } },
+      { $set: { stalwartRefs: [], purgedAt: new Date() } }
+    )
+  }
 
   // Keep live_otp_feed lean by pruning already-purged rows older than 3 days
   const staleFeedCutoff = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000)

@@ -43,22 +43,27 @@ async function handleCleanup(req: Request) {
   const mins = Math.max(1, Number(url.searchParams.get('minutes') || 5) || 5)
   const maxAgeHours = url.searchParams.has('maxAgeHours')
     ? Math.max(0, Number(url.searchParams.get('maxAgeHours')) || 0)
-    : 24
-  const batches = Math.min(20, Math.max(1, Number(url.searchParams.get('batches') || 4) || 4))
+    : 6
+  const batches = Math.min(20, Math.max(1, Number(url.searchParams.get('batches') || 10) || 10))
   const purgeAll = url.searchParams.get('purgeAll') === '1'
 
   const result = await purgeUsedOtpEmails(mins)
 
   let oldDeleted = 0
   let hasMore = false
+  const errors: string[] = []
   if ((maxAgeHours > 0 || purgeAll) && isStalwartConfigured()) {
     const mailboxes = (await listMailboxes()).filter((m) => m.active)
     const olderMinutes = purgeAll ? 0 : Math.round(maxAgeHours * 60)
     for (const mb of mailboxes) {
       for (const role of ['inbox', 'trash', 'junk'] as const) {
-        const res = await purgeOlderThanMinutes(mb, olderMinutes, role, batches)
-        oldDeleted += res.deleted
-        if (res.hasMore) hasMore = true
+        try {
+          const res = await purgeOlderThanMinutes(mb, olderMinutes, role, batches)
+          oldDeleted += res.deleted
+          if (res.hasMore) hasMore = true
+        } catch (err) {
+          errors.push(`${mb.address}/${role}: ${err instanceof Error ? err.message : 'failed'}`)
+        }
       }
     }
   }
@@ -70,6 +75,7 @@ async function handleCleanup(req: Request) {
     maxAgeHours,
     oldDeleted,
     hasMore,
+    ...(errors.length ? { errors } : {}),
   })
 }
 

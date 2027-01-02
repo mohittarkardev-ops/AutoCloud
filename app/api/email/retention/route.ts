@@ -5,7 +5,7 @@ import {
   requireEmailSession,
   saveRetentionPolicy,
 } from '@/lib/mail/permissions'
-import { isStalwartConfigured, purgeOlderThan } from '@/lib/mail/stalwart'
+import { isStalwartConfigured, purgeOlderThanMinutes } from '@/lib/mail/stalwart'
 
 export async function GET() {
   const authErr = await requireEmailSession()
@@ -40,15 +40,26 @@ export async function POST(req: Request) {
       }
       const mailboxes = (await listMailboxes()).filter((m) => m.active)
       let deletedCount = 0
+      let hasMore = false
       for (const mb of mailboxes) {
-        deletedCount += await purgeOlderThan(mb, policy.inboxRetentionDays, 'inbox')
-        deletedCount += await purgeOlderThan(mb, policy.trashRetentionDays, 'trash')
+        for (const [role, days] of [
+          ['inbox', policy.inboxRetentionDays],
+          ['trash', policy.trashRetentionDays],
+        ] as const) {
+          try {
+            const res = await purgeOlderThanMinutes(mb, Math.max(0, days) * 24 * 60, role, 10)
+            deletedCount += res.deleted
+            if (res.hasMore) hasMore = true
+          } catch (err) {
+            console.error(`Retention purge failed for ${mb.address} (${role}):`, err)
+          }
+        }
       }
       const updated = await saveRetentionPolicy({
         lastRunAt: new Date().toISOString(),
         lastDeletedCount: deletedCount,
       })
-      return NextResponse.json({ success: true, deletedCount, policy: updated })
+      return NextResponse.json({ success: true, deletedCount, hasMore, policy: updated })
     }
 
     const updated = await saveRetentionPolicy({

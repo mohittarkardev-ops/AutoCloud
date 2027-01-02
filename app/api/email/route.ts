@@ -109,10 +109,17 @@ export async function POST(req: Request) {
           ? mailboxes.filter((m) => m.id === mailboxId)
           : mailboxes
       let affected = 0
+      let hasMore = false
       for (const mb of selected) {
-        affected += await emptyFolder(mb, folder, permanent)
+        try {
+          const res = await emptyFolder(mb, folder, permanent, 10)
+          affected += res.affected
+          if (res.hasMore) hasMore = true
+        } catch (err) {
+          console.error(`emptyFolder failed for mailbox ${mb.address}:`, err)
+        }
       }
-      return NextResponse.json({ success: true, affected })
+      return NextResponse.json({ success: true, affected, hasMore })
     }
 
     const items = Array.isArray(body.items)

@@ -525,30 +525,39 @@ export async function updateEmails(
 export async function emptyFolder(
   mailbox: MailboxConfig,
   folder: MailFolderRole,
-  permanent: boolean
-): Promise<number> {
+  permanent: boolean,
+  maxBatches = 10
+): Promise<{ affected: number; hasMore: boolean }> {
   const jmapMailboxes = await getJmapMailboxes(mailbox, true)
   const filter: Record<string, unknown> = {}
   if (folder === 'starred') {
     filter.hasKeyword = '$flagged'
   } else {
     const box = findMailboxByRole(jmapMailboxes, folder)
-    if (!box) return 0
+    if (!box) return { affected: 0, hasMore: false }
     filter.inMailbox = box.id
   }
 
   let affected = 0
-  while (true) {
+  let hasMore = false
+  for (let batch = 0; batch < maxBatches; batch++) {
     const { methodResponses } = await callJmap(mailbox, [
       ['Email/query', { filter, limit: JMAP_MAX_SET }, 'q1'],
     ])
     const ids = (methodResponses.find((r) => r[2] === 'q1')?.[1]?.ids as string[] | undefined) || []
-    if (!ids.length) break
+    if (!ids.length) {
+      hasMore = false
+      break
+    }
     await updateEmails(mailbox, ids, permanent ? 'destroy' : 'trash')
     affected += ids.length
-    if (ids.length < JMAP_MAX_SET) break
+    if (ids.length < JMAP_MAX_SET) {
+      hasMore = false
+      break
+    }
+    hasMore = batch === maxBatches - 1
   }
-  return affected
+  return { affected, hasMore }
 }
 
 export async function purgeOlderThan(

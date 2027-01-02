@@ -352,22 +352,27 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
 
     setEmptying(true)
     try {
-      const res = await fetch('/api/email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'emptyFolder',
-          folder,
-          mailboxId: selectedMailboxId,
-          permanent: isTrash,
-        }),
-      })
-      if (res.ok) {
-        setSelectedKeys(new Set())
-        setActiveEmail(null)
-        setPage(1)
-        await fetchEmails({ manual: true })
+      let totalAffected = 0
+      for (let round = 0; round < 50; round++) {
+        const res = await fetch('/api/email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'emptyFolder',
+            folder,
+            mailboxId: selectedMailboxId,
+            permanent: isTrash,
+          }),
+        })
+        if (!res.ok) break
+        const data = await res.json()
+        totalAffected += Number(data.affected || 0)
+        if (!data.hasMore) break
       }
+      setSelectedKeys(new Set())
+      setActiveEmail(null)
+      setPage(1)
+      await fetchEmails({ manual: true })
     } finally {
       setEmptying(false)
     }
@@ -419,24 +424,30 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
     if (runNow && !window.confirm('Permanently delete expired emails in Inbox and Trash right now?')) {
       return
     }
-    setRetentionMsg(null)
-    const res = await fetch('/api/email/retention', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(runNow ? { action: 'run_now', ...retention } : retention),
-    })
-    const data = await res.json()
-    if (res.ok && data.success) {
+    setRetentionMsg(runNow ? 'Starting cleanup...' : null)
+    let totalDeleted = 0
+    for (let round = 0; round < (runNow ? 50 : 1); round++) {
+      const res = await fetch('/api/email/retention', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(runNow ? { action: 'run_now', ...retention } : retention),
+      })
+      const data = await res.json()
+      if (!res.ok || !data.success) {
+        setRetentionMsg(data.message || 'Action failed')
+        return
+      }
       if (data.policy) setRetention(data.policy)
-      setRetentionMsg(
-        runNow
-          ? `Cleanup complete: permanently deleted ${data.deletedCount ?? 0} expired email(s).`
-          : 'Retention policy saved.'
-      )
-      if (runNow) await fetchEmails()
-    } else {
-      setRetentionMsg(data.message || 'Action failed')
+      if (!runNow) {
+        setRetentionMsg('Retention policy saved.')
+        return
+      }
+      totalDeleted += Number(data.deletedCount ?? 0)
+      if (!data.hasMore) break
+      setRetentionMsg(`Cleaning... permanently deleted ${totalDeleted.toLocaleString()} expired email(s) so far...`)
     }
+    setRetentionMsg(`Cleanup complete: permanently deleted ${totalDeleted.toLocaleString()} expired email(s).`)
+    await fetchEmails({ manual: true })
   }
 
   const emailSrcDoc = useMemo(
