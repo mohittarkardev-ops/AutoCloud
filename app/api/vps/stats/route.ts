@@ -156,15 +156,10 @@ export async function GET() {
       (async () => {
         try {
           const db = (await clientPromise).db('automation_db')
-          const cutoff = new Date(Date.now() - 60_000)
-          const [feedDocs, onlineDevices, totalDevices] = await Promise.all([
-            db.collection('live_otp_feed').estimatedDocumentCount(),
-            db.collection('devices').countDocuments({ lastSeen: { $gte: cutoff } }),
-            db.collection('devices').estimatedDocumentCount(),
-          ])
-          return { feedDocs, onlineDevices, totalDevices }
+          const feedDocs = await db.collection('live_otp_feed').estimatedDocumentCount()
+          return { feedDocs }
         } catch {
-          return { feedDocs: 0, onlineDevices: 0, totalDevices: 0 }
+          return { feedDocs: 0 }
         }
       })(),
       (async () => {

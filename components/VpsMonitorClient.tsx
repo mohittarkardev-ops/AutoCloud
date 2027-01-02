@@ -4,11 +4,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
+  Check,
   CheckCircle2,
   Clipboard,
-  Check,
   Cpu,
   Database,
+  Globe,
   HardDrive,
   Mail,
   RefreshCw,
@@ -17,7 +19,6 @@ import {
   Sparkles,
   Terminal,
   Trash2,
-  UserCheck,
 } from 'lucide-react'
 
 interface VpsStats {
@@ -64,8 +65,6 @@ interface VpsStats {
   cronActive: boolean | null
   mongo: {
     feedDocs: number
-    onlineDevices: number
-    totalDevices: number
   }
   mail: {
     inbox: number
@@ -85,10 +84,160 @@ const fmtUptime = (sec: number) => {
   return d > 0 ? `${d}d ${h}h ${m}m` : `${h}h ${m}m`
 }
 
+function DonutGauge({
+  pct,
+  color,
+  trackColor = '#E7EFEA',
+  label,
+  sublabel,
+}: {
+  pct: number
+  color: string
+  trackColor?: string
+  label: string
+  sublabel: string
+}) {
+  const clamped = Math.max(0, Math.min(100, pct))
+  const r = 34
+  const c = 2 * Math.PI * r
+  const offset = c - (clamped / 100) * c
+  return (
+    <div className="flex items-center gap-4">
+      <div className="relative w-20 h-20 shrink-0">
+        <svg viewBox="0 0 84 84" className="w-full h-full -rotate-90">
+          <circle cx="42" cy="42" r={r} fill="none" stroke={trackColor} strokeWidth="9" />
+          <circle
+            cx="42"
+            cy="42"
+            r={r}
+            fill="none"
+            stroke={color}
+            strokeWidth="9"
+            strokeLinecap="round"
+            strokeDasharray={c}
+            strokeDashoffset={offset}
+            className="transition-all duration-500"
+          />
+        </svg>
+        <div className="absolute inset-0 flex items-center justify-center">
+          <span className="text-sm font-bold text-foreground">{clamped}%</span>
+        </div>
+      </div>
+      <div className="min-w-0">
+        <div className="text-base font-semibold text-foreground truncate">{label}</div>
+        <div className="text-xs text-muted-foreground mt-0.5">{sublabel}</div>
+      </div>
+    </div>
+  )
+}
+
+function AreaTrendChart({
+  title,
+  subtitle,
+  values,
+  unit,
+  color,
+  maxScale = 100,
+}: {
+  title: string
+  subtitle: string
+  values: number[]
+  unit: string
+  color: string
+  maxScale?: number
+}) {
+  const pts = values.length > 0 ? values : [0]
+  const w = 360
+  const h = 110
+  const padX = 8
+  const padY = 12
+  const innerW = w - padX * 2
+  const innerH = h - padY * 2
+  const topVal = Math.max(maxScale, ...pts, 1)
+
+  const coords = pts.map((v, i) => {
+    const x = pts.length === 1 ? w / 2 : padX + (i / (pts.length - 1)) * innerW
+    const y = padY + innerH - (Math.max(0, v) / topVal) * innerH
+    return { x, y }
+  })
+
+  const linePath =
+    coords.length === 1
+      ? `M ${padX} ${coords[0].y} L ${w - padX} ${coords[0].y}`
+      : coords.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ')
+
+  const areaPath = `${linePath} L ${(coords[coords.length - 1]?.x ?? w - padX).toFixed(1)} ${h - padY} L ${(coords[0]?.x ?? padX).toFixed(1)} ${h - padY} Z`
+  const gradId = `grad-${title.replace(/[^a-z0-9]/gi, '')}`
+  const latest = pts[pts.length - 1] ?? 0
+  const peak = Math.max(...pts)
+
+  return (
+    <div className="rounded-3xl bg-card border border-border p-5 space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h4 className="text-sm font-semibold text-foreground">{title}</h4>
+          <p className="text-xs text-muted-foreground">{subtitle}</p>
+        </div>
+        <div className="text-right">
+          <span className="text-lg font-bold text-foreground">
+            {latest}
+            {unit}
+          </span>
+          <div className="text-[11px] text-muted-foreground">
+            Peak: {peak}
+            {unit}
+          </div>
+        </div>
+      </div>
+
+      <div className="w-full overflow-hidden">
+        <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-28" preserveAspectRatio="none">
+          <defs>
+            <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={color} stopOpacity="0.28" />
+              <stop offset="100%" stopColor={color} stopOpacity="0.02" />
+            </linearGradient>
+          </defs>
+          {[0.25, 0.5, 0.75].map((g) => (
+            <line
+              key={g}
+              x1={padX}
+              x2={w - padX}
+              y1={padY + innerH * g}
+              y2={padY + innerH * g}
+              stroke="#E5ECE8"
+              strokeDasharray="3 3"
+              strokeWidth="1"
+            />
+          ))}
+          <path d={areaPath} fill={`url(#${gradId})`} />
+          <path d={linePath} fill="none" stroke={color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+          {coords.map((p, i) => (
+            <circle
+              key={i}
+              cx={p.x}
+              cy={p.y}
+              r={i === coords.length - 1 ? 4 : 2}
+              fill={i === coords.length - 1 ? color : '#FFFFFF'}
+              stroke={color}
+              strokeWidth="1.8"
+            />
+          ))}
+        </svg>
+      </div>
+      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+        <span>{pts.length} sample{pts.length === 1 ? '' : 's'} (live)</span>
+        <span>Updated every 10s</span>
+      </div>
+    </div>
+  )
+}
+
 export function VpsMonitorClient() {
   const [viewMode, setViewMode] = useState<ViewMode>('simple')
   const [stats, setStats] = useState<VpsStats | null>(null)
   const [ramHistory, setRamHistory] = useState<number[]>([])
+  const [cpuHistory, setCpuHistory] = useState<number[]>([])
   const [loading, setLoading] = useState(true)
   const [livePoll, setLivePoll] = useState(true)
   const [busyAction, setBusyAction] = useState<string | null>(null)
@@ -125,6 +274,10 @@ export function VpsMonitorClient() {
             const pct = Math.round((data.mem.usedBytes / data.mem.totalBytes) * 100)
             setRamHistory((prev) => [...prev.slice(-19), pct])
           }
+          if (Array.isArray(data.loadAvg) && data.cpuCount > 0) {
+            const loadPct = Math.min(100, Math.round((data.loadAvg[0] / data.cpuCount) * 100))
+            setCpuHistory((prev) => [...prev.slice(-19), loadPct])
+          }
         }
       }
     } finally {
@@ -147,7 +300,7 @@ export function VpsMonitorClient() {
 
   const runCleanup = async (hours = purgeHours) => {
     setBusyAction('cleanup')
-    setActionMsg(`Cleaning emails older than ${hours}h...`)
+    setActionMsg(`Cleaning emails older than ${hours < 1 ? `${hours * 60}m` : `${hours}h`}...`)
     try {
       let totalDeleted = 0
       for (let i = 0; i < 15; i++) {
@@ -219,7 +372,7 @@ export function VpsMonitorClient() {
       `Host: ${stats.hostname} | Uptime: ${fmtUptime(stats.uptimeSec)} | Cores: ${stats.cpuCount} | Load: ${stats.loadAvg.map((v) => v.toFixed(2)).join(', ')}`,
       `RAM: ${fmtGb(stats.mem.usedBytes)} / ${fmtGb(stats.mem.totalBytes)} (Avail: ${fmtGb(stats.mem.availableBytes)}) | Swap: ${fmtGb(stats.mem.swapUsedBytes)} / ${fmtGb(stats.mem.swapTotalBytes)}`,
       `Disk: ${fmtGb(stats.disk.usedBytes)} / ${fmtGb(stats.disk.totalBytes)} (Free: ${fmtGb(stats.disk.freeBytes)})`,
-      `Next.js RSS: ${fmtMb(stats.nodeRssBytes)} | Workers Online: ${stats.mongo.onlineDevices}/${stats.mongo.totalDevices} | Feed Docs: ${stats.mongo.feedDocs}`,
+      `Next.js RSS: ${fmtMb(stats.nodeRssBytes)} | Feed Docs: ${stats.mongo.feedDocs}`,
       `Stalwart Inbox: ${stats.mail.inbox} | Trash: ${stats.mail.trash} | Junk: ${stats.mail.junk} | 5m Cron: ${stats.cronActive ? 'Active' : 'Missing'}`,
       stats.docker ? `Docker stalwart-mail: RAM=${stats.docker.memUsage} (${stats.docker.memPerc}) CPU=${stats.docker.cpuPerc} IO=${stats.docker.blockIO}` : '',
       `Top Processes:\n${stats.processes.slice(0, 6).map((p) => `  - ${p.name} (pid ${p.pid}): ${fmtMb(p.rssBytes)} (${p.memPct}%) cpu=${p.cpuPct}%`).join('\n')}`,
@@ -242,6 +395,12 @@ export function VpsMonitorClient() {
   const diskPct = stats && stats.disk.totalBytes > 0
     ? Math.round((stats.disk.usedBytes / stats.disk.totalBytes) * 100)
     : 0
+  const cpuPct = stats && stats.cpuCount > 0
+    ? Math.min(100, Math.round((stats.loadAvg[0] / stats.cpuCount) * 100))
+    : 0
+  const mailLoadPct = stats && stats.mail.inbox >= 0
+    ? Math.min(100, Math.round((stats.mail.inbox / 60000) * 100))
+    : 0
 
   // Plain-English health assessment for Simple View
   const health = useMemo(() => {
@@ -252,9 +411,9 @@ export function VpsMonitorClient() {
     if (memPct >= 88 || swapPct >= 75) {
       level = 'bad'
       tips.push({
-        text: 'Server memory is very full. Clear old emails and restart the mail cache to restore full speed.',
+        text: 'Server memory is very full. Clean old emails to free up speed immediately.',
         action: () => runCleanup(2),
-        btnLabel: 'Clear Old Mail Now',
+        btnLabel: 'Clean Old Emails',
       })
     } else if (memPct >= 74 || stats.mail.inbox > 45000) {
       level = 'warn'
@@ -293,7 +452,7 @@ export function VpsMonitorClient() {
 
     const summary =
       level === 'good'
-        ? `Plenty of breathing room (${fmtGb(stats.mem.availableBytes)} memory free, ${fmtGb(stats.disk.freeBytes)} disk free). ${stats.mongo.onlineDevices} worker PC(s) active.`
+        ? `Plenty of breathing room: ${fmtGb(stats.mem.availableBytes)} memory free and ${fmtGb(stats.disk.freeBytes)} storage free.`
         : `Memory is at ${memPct}% (${fmtGb(stats.mem.availableBytes)} free) with ${stats.mail.inbox >= 0 ? stats.mail.inbox.toLocaleString() : '—'} emails in Inbox.`
 
     return { level, title, summary, tips }
@@ -302,14 +461,14 @@ export function VpsMonitorClient() {
   return (
     <div className="space-y-6">
       {/* Header + View Switch */}
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-3xl font-medium tracking-tight text-foreground flex items-center gap-2.5">
-            <Server className="text-primary" size={26} />
-            VPS Health Monitor
+      <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-2xl sm:text-3xl font-medium tracking-tight text-foreground flex items-center gap-2.5">
+            <Server className="text-primary shrink-0" size={26} />
+            <span className="truncate">VPS Health Monitor</span>
           </h2>
-          <p className="text-xs text-muted-foreground mt-1">
-            {stats ? `${stats.hostname} · Up ${fmtUptime(stats.uptimeSec)}` : 'Loading server health...'}
+          <p className="text-xs text-muted-foreground mt-1 truncate">
+            {stats ? `${stats.hostname} · Online for ${fmtUptime(stats.uptimeSec)}` : 'Loading server health...'}
           </p>
         </div>
 
@@ -319,7 +478,7 @@ export function VpsMonitorClient() {
             <button
               type="button"
               onClick={() => switchView('simple')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-full text-xs font-medium transition ${
                 viewMode === 'simple'
                   ? 'bg-primary text-primary-foreground shadow-sm'
                   : 'text-muted-foreground hover:text-foreground'
@@ -331,7 +490,7 @@ export function VpsMonitorClient() {
             <button
               type="button"
               onClick={() => switchView('tech')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-full text-xs font-medium transition ${
                 viewMode === 'tech'
                   ? 'bg-primary text-primary-foreground shadow-sm'
                   : 'text-muted-foreground hover:text-foreground'
@@ -378,12 +537,12 @@ export function VpsMonitorClient() {
         </div>
       ) : stats && viewMode === 'simple' ? (
         /* ══════════════════════════════════════════════════
-           SIMPLE VIEW — Plain-English Health for Non-Tech Staff
+           SIMPLE VIEW — Visual Gauges, Charts & Plain-English Map
            ══════════════════════════════════════════════════ */
         <div className="space-y-5">
-          {/* Overall Status Banner */}
+          {/* 1. Overall Status Banner */}
           <div
-            className={`rounded-3xl border p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+            className={`rounded-3xl border p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 ${
               health.level === 'good'
                 ? 'bg-[#E8F5EE] border-[#CBE8D8] text-[#135E3D]'
                 : health.level === 'warn'
@@ -398,108 +557,181 @@ export function VpsMonitorClient() {
                 <AlertTriangle size={28} className="shrink-0 mt-0.5" />
               )}
               <div>
-                <h3 className="text-xl font-semibold">{health.title}</h3>
-                <p className="text-sm opacity-90 mt-1">{health.summary}</p>
+                <h3 className="text-lg sm:text-xl font-semibold">{health.title}</h3>
+                <p className="text-xs sm:text-sm opacity-90 mt-1">{health.summary}</p>
               </div>
             </div>
             <button
               type="button"
               disabled={Boolean(busyAction)}
               onClick={() => runCleanup(2)}
-              className="shrink-0 inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white text-foreground text-xs font-semibold shadow-sm hover:opacity-90 disabled:opacity-50"
+              className="shrink-0 self-start md:self-center inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white text-foreground text-xs font-semibold shadow-sm hover:opacity-90 disabled:opacity-50"
             >
               <Trash2 size={14} className="text-[#E5484D]" />
               {busyAction === 'cleanup' ? 'Cleaning...' : 'Clean Old Emails'}
             </button>
           </div>
 
-          {/* 4 Plain-English Service Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-            <div className="rounded-3xl bg-card border border-border p-5 space-y-2">
+          {/* 2. Four Visual Ring-Gauge Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <div className="rounded-3xl bg-card border border-border p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-foreground">Website &amp; Tool Server</span>
-                <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E8F5EE] text-[#1F8A5B]">
-                  Online
+                <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Server Memory</span>
+                <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                  memPct >= 85 ? 'bg-[#FDEDED] text-[#E5484D]' : memPct >= 74 ? 'bg-[#FDF4E3] text-[#D98A1C]' : 'bg-[#E8F5EE] text-[#1F8A5B]'
+                }`}>
+                  {memPct >= 85 ? 'Full' : memPct >= 74 ? 'Busy' : 'Healthy'}
                 </span>
               </div>
-              <p className="text-xs text-muted-foreground">
-                The dashboard and automation assignment server are responsive and healthy.
-              </p>
-              <p className="text-xs font-medium text-foreground pt-1">
-                Uptime: {fmtUptime(stats.uptimeSec)}
-              </p>
+              <DonutGauge
+                pct={memPct}
+                color={memPct >= 85 ? '#E5484D' : memPct >= 74 ? '#D98A1C' : '#1F8A5B'}
+                label={`${fmtGb(stats.mem.availableBytes)} Free`}
+                sublabel={`Using ${fmtGb(stats.mem.usedBytes)} of ${fmtGb(stats.mem.totalBytes)}`}
+              />
             </div>
 
-            <div className="rounded-3xl bg-card border border-border p-5 space-y-2">
+            <div className="rounded-3xl bg-card border border-border p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-foreground">OTP &amp; Link Mail</span>
-                <span
-                  className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                    stats.mail.inbox < 0
-                      ? 'bg-[#FDEDED] text-[#E5484D]'
-                      : stats.mail.inbox > 45000
-                      ? 'bg-[#FDF4E3] text-[#D98A1C]'
-                      : 'bg-[#E8F5EE] text-[#1F8A5B]'
-                  }`}
-                >
-                  {stats.mail.inbox < 0 ? 'Check Mail' : stats.mail.inbox > 45000 ? 'Busy' : 'Healthy'}
+                <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Server Speed</span>
+                <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                  cpuPct >= 85 ? 'bg-[#FDEDED] text-[#E5484D]' : cpuPct >= 65 ? 'bg-[#FDF4E3] text-[#D98A1C]' : 'bg-[#E8F5EE] text-[#1F8A5B]'
+                }`}>
+                  {cpuPct >= 85 ? 'Heavy' : cpuPct >= 65 ? 'Moderate' : 'Fast'}
                 </span>
               </div>
-              <p className="text-xs text-muted-foreground">
-                Receiving ICICI &amp; TATA emails and fetching OTPs for workers.
-              </p>
-              <p className="text-xs font-medium text-foreground pt-1">
-                Recent emails: {stats.mail.inbox >= 0 ? stats.mail.inbox.toLocaleString() : 'Unavailable'} · Auto-Clean:{' '}
-                {stats.cronActive ? 'ON' : 'Check'}
-              </p>
+              <DonutGauge
+                pct={cpuPct}
+                color={cpuPct >= 85 ? '#E5484D' : cpuPct >= 65 ? '#D98A1C' : '#1F8A5B'}
+                label={`${stats.cpuCount} CPU Cores`}
+                sublabel={cpuPct >= 75 ? 'Working hard right now' : 'Running smoothly'}
+              />
             </div>
 
-            <div className="rounded-3xl bg-card border border-border p-5 space-y-2">
+            <div className="rounded-3xl bg-card border border-border p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-foreground">Server Speed &amp; Memory</span>
-                <span
-                  className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                    memPct >= 88
-                      ? 'bg-[#FDEDED] text-[#E5484D]'
-                      : memPct >= 74
-                      ? 'bg-[#FDF4E3] text-[#D98A1C]'
-                      : 'bg-[#E8F5EE] text-[#1F8A5B]'
-                  }`}
-                >
-                  {100 - memPct}% Free
+                <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Mail Capacity</span>
+                <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                  stats.mail.inbox < 0 ? 'bg-[#FDEDED] text-[#E5484D]' : stats.mail.inbox > 45000 ? 'bg-[#FDF4E3] text-[#D98A1C]' : 'bg-[#E8F5EE] text-[#1F8A5B]'
+                }`}>
+                  {stats.mail.inbox < 0 ? 'Check' : stats.mail.inbox > 45000 ? 'Busy' : 'Clean'}
                 </span>
               </div>
-              <p className="text-xs text-muted-foreground">
-                {memPct >= 80
-                  ? 'Memory is getting tight — cleaning old mail frees space.'
-                  : 'Memory usage is within safe limits for smooth runs.'}
-              </p>
-              <div className="h-2 rounded-full bg-muted overflow-hidden mt-1">
-                <div
-                  className={`h-full rounded-full ${memPct >= 88 ? 'bg-[#E5484D]' : memPct >= 74 ? 'bg-[#D98A1C]' : 'bg-primary'}`}
-                  style={{ width: `${Math.min(100, memPct)}%` }}
-                />
-              </div>
+              <DonutGauge
+                pct={mailLoadPct}
+                color={stats.mail.inbox > 45000 ? '#D98A1C' : '#1F8A5B'}
+                label={stats.mail.inbox >= 0 ? `${stats.mail.inbox.toLocaleString()} Mails` : 'Unavailable'}
+                sublabel={`Auto-Clean: ${stats.cronActive ? 'Every 5 min' : 'Off'}`}
+              />
             </div>
 
-            <div className="rounded-3xl bg-card border border-border p-5 space-y-2">
+            <div className="rounded-3xl bg-card border border-border p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-foreground">Worker PCs &amp; Storage</span>
-                <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E8F5EE] text-[#1F8A5B]">
-                  <UserCheck size={11} className="inline mr-1" />
-                  {stats.mongo.onlineDevices} Active
+                <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Storage Space</span>
+                <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                  diskPct >= 85 ? 'bg-[#FDEDED] text-[#E5484D]' : 'bg-[#E8F5EE] text-[#1F8A5B]'
+                }`}>
+                  {100 - diskPct}% Free
                 </span>
               </div>
-              <p className="text-xs text-muted-foreground">
-                {stats.mongo.onlineDevices} of {stats.mongo.totalDevices} registered PCs checked in recently.
-              </p>
-              <p className="text-xs font-medium text-foreground pt-1">
-                Free Storage: {fmtGb(stats.disk.freeBytes)} ({100 - diskPct}% free)
-              </p>
+              <DonutGauge
+                pct={diskPct}
+                color={diskPct >= 85 ? '#E5484D' : '#1F8A5B'}
+                label={`${fmtGb(stats.disk.freeBytes)} Free`}
+                sublabel={`${fmtGb(stats.disk.usedBytes)} used of ${fmtGb(stats.disk.totalBytes)}`}
+              />
             </div>
           </div>
 
-          {/* Plain-English Recommendations */}
+          {/* 3. Live Trend Charts */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <AreaTrendChart
+              title="Memory Usage Trend"
+              subtitle="Lower % means more breathing room for emails & dashboard"
+              values={ramHistory}
+              unit="%"
+              color="#1F8A5B"
+              maxScale={100}
+            />
+            <AreaTrendChart
+              title="Server Workload Trend"
+              subtitle="Shows how busy the processor is right now"
+              values={cpuHistory}
+              unit="%"
+              color="#0EA5E9"
+              maxScale={100}
+            />
+          </div>
+
+          {/* 4. Visual System Health Diagram */}
+          <div className="rounded-3xl bg-card border border-border p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-foreground">How AutoCloud Services Are Doing</h3>
+                <p className="text-xs text-muted-foreground">Live status of every part of your system</p>
+              </div>
+              <span className="text-xs text-muted-foreground">Uptime: <b>{fmtUptime(stats.uptimeSec)}</b></span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-stretch">
+              <div className="rounded-2xl bg-muted/40 border border-border p-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#E8F5EE] text-[#1F8A5B] flex items-center justify-center shrink-0">
+                    <Globe size={18} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-foreground truncate">Web Dashboard</div>
+                    <div className="text-[11px] text-muted-foreground">Online &amp; fast</div>
+                  </div>
+                </div>
+                <ArrowRight size={14} className="hidden lg:block text-muted-foreground shrink-0" />
+              </div>
+
+              <div className="rounded-2xl bg-muted/40 border border-border p-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                    stats.mail.inbox < 0 ? 'bg-[#FDEDED] text-[#E5484D]' : 'bg-[#E8F5EE] text-[#1F8A5B]'
+                  }`}>
+                    <Mail size={18} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-foreground truncate">OTP &amp; Link Mail</div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {stats.mail.inbox >= 0 ? `${stats.mail.inbox.toLocaleString()} waiting` : 'Check mail'}
+                    </div>
+                  </div>
+                </div>
+                <ArrowRight size={14} className="hidden lg:block text-muted-foreground shrink-0" />
+              </div>
+
+              <div className="rounded-2xl bg-muted/40 border border-border p-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#E8F5EE] text-[#1F8A5B] flex items-center justify-center shrink-0">
+                    <Database size={18} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-foreground truncate">Cloud Database</div>
+                    <div className="text-[11px] text-muted-foreground">{stats.mongo.feedDocs.toLocaleString()} recent logs</div>
+                  </div>
+                </div>
+                <ArrowRight size={14} className="hidden lg:block text-muted-foreground shrink-0" />
+              </div>
+
+              <div className="rounded-2xl bg-muted/40 border border-border p-4 flex items-center gap-3">
+                <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  diskPct >= 85 ? 'bg-[#FDEDED] text-[#E5484D]' : 'bg-[#E8F5EE] text-[#1F8A5B]'
+                }`}>
+                  <HardDrive size={18} />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-foreground truncate">Server Storage</div>
+                  <div className="text-[11px] text-muted-foreground">{fmtGb(stats.disk.freeBytes)} available</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 5. Plain-English Recommendations */}
           {health.tips.length > 0 && (
             <div className="rounded-3xl bg-card border border-border p-5 space-y-3">
               <h3 className="text-sm font-semibold text-foreground">Recommended Actions</h3>
@@ -528,7 +760,6 @@ export function VpsMonitorClient() {
            TECHNICAL VIEW — Full Telemetry, Controls & Snapshot
            ══════════════════════════════════════════════════ */
         <>
-          {/* Technical Quick Controls Bar */}
           <div className="rounded-3xl bg-card border border-border p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-medium text-muted-foreground mr-1">Purge emails older than:</span>
@@ -585,8 +816,7 @@ export function VpsMonitorClient() {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-            {/* RAM Card + Trend */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <div className="rounded-3xl bg-card border border-border p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Memory (RAM)</span>
@@ -600,7 +830,6 @@ export function VpsMonitorClient() {
               <div className="h-2 rounded-full bg-muted overflow-hidden">
                 <div className={`h-full rounded-full ${memPct >= 85 ? 'bg-[#E5484D]' : memPct >= 70 ? 'bg-[#D98A1C]' : 'bg-primary'}`} style={{ width: `${Math.min(100, memPct)}%` }} />
               </div>
-              {/* Live Memory Sparkline */}
               {ramHistory.length > 1 && (
                 <div className="flex items-end gap-1 h-7 pt-1" title="Recent RAM % trend">
                   {ramHistory.map((v, i) => (
@@ -617,7 +846,6 @@ export function VpsMonitorClient() {
               </p>
             </div>
 
-            {/* CPU & Services Card */}
             <div className="rounded-3xl bg-card border border-border p-5 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">CPU, PM2 &amp; Cron</span>
@@ -642,10 +870,9 @@ export function VpsMonitorClient() {
               )}
             </div>
 
-            {/* Disk & Stalwart Docker Card */}
             <div className="rounded-3xl bg-card border border-border p-5 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Disk &amp; Stalwart Docker</span>
+                <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Storage &amp; Docker</span>
                 <HardDrive size={16} className="text-primary" />
               </div>
               <div className="text-2xl font-semibold text-foreground">
@@ -654,19 +881,19 @@ export function VpsMonitorClient() {
               <div className="h-2 rounded-full bg-muted overflow-hidden">
                 <div className="h-full rounded-full bg-primary" style={{ width: `${Math.min(100, diskPct)}%` }} />
               </div>
-              {stats.docker ? (
+              <p className="text-xs text-muted-foreground">
+                Free storage: <b>{fmtGb(stats.disk.freeBytes)}</b>
+              </p>
+              {stats.docker && (
                 <p className="text-xs text-muted-foreground">
                   Stalwart: <b>{stats.docker.memUsage}</b> ({stats.docker.memPerc}) · CPU <b>{stats.docker.cpuPerc}</b>
                 </p>
-              ) : (
-                <p className="text-xs text-muted-foreground">Free disk: <b>{fmtGb(stats.disk.freeBytes)}</b></p>
               )}
             </div>
 
-            {/* Mail & Queue Card */}
             <div className="rounded-3xl bg-card border border-border p-5 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Mail &amp; Workers</span>
+                <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Mail &amp; Database</span>
                 <Mail size={16} className="text-primary" />
               </div>
               <div className="text-2xl font-semibold text-foreground">
@@ -676,14 +903,13 @@ export function VpsMonitorClient() {
                 Trash: <b>{stats.mail.trash}</b> · Junk: <b>{stats.mail.junk}</b>
               </p>
               <p className="text-xs text-muted-foreground">
-                Mongo Feed Docs: <b>{stats.mongo.feedDocs.toLocaleString()}</b> · Workers: <b>{stats.mongo.onlineDevices}/{stats.mongo.totalDevices}</b>
+                Mongo Feed Docs: <b>{stats.mongo.feedDocs.toLocaleString()}</b>
               </p>
             </div>
           </div>
 
-          {/* Top Processes Table */}
           <div className="rounded-3xl bg-card border border-border overflow-hidden">
-            <div className="px-6 py-4 border-b border-border flex items-center justify-between">
+            <div className="px-4 sm:px-6 py-4 border-b border-border flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-foreground">Top Memory Processes</h3>
               <span className="text-xs text-muted-foreground">Last updated {new Date(stats.serverTime).toLocaleTimeString()}</span>
             </div>
@@ -691,21 +917,21 @@ export function VpsMonitorClient() {
               <table className="w-full text-sm">
                 <thead className="bg-muted/40 text-xs text-muted-foreground">
                   <tr>
-                    <th className="text-left py-3 px-6 font-medium">PID</th>
-                    <th className="text-left py-3 px-6 font-medium">Process</th>
-                    <th className="text-right py-3 px-6 font-medium">RAM (MB)</th>
-                    <th className="text-right py-3 px-6 font-medium">RAM %</th>
-                    <th className="text-right py-3 px-6 font-medium">CPU %</th>
+                    <th className="text-left py-3 px-4 sm:px-6 font-medium">PID</th>
+                    <th className="text-left py-3 px-4 sm:px-6 font-medium">Process</th>
+                    <th className="text-right py-3 px-4 sm:px-6 font-medium">RAM (MB)</th>
+                    <th className="text-right py-3 px-4 sm:px-6 font-medium">RAM %</th>
+                    <th className="text-right py-3 px-4 sm:px-6 font-medium">CPU %</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
                   {stats.processes.map((p) => (
                     <tr key={p.pid} className="hover:bg-muted/20">
-                      <td className="py-3 px-6 font-mono text-xs text-muted-foreground">{p.pid}</td>
-                      <td className="py-3 px-6 font-medium text-foreground">{p.name}</td>
-                      <td className="py-3 px-6 text-right font-mono">{fmtMb(p.rssBytes)}</td>
-                      <td className="py-3 px-6 text-right font-mono">{p.memPct.toFixed(1)}%</td>
-                      <td className="py-3 px-6 text-right font-mono">{p.cpuPct.toFixed(1)}%</td>
+                      <td className="py-3 px-4 sm:px-6 font-mono text-xs text-muted-foreground">{p.pid}</td>
+                      <td className="py-3 px-4 sm:px-6 font-medium text-foreground">{p.name}</td>
+                      <td className="py-3 px-4 sm:px-6 text-right font-mono">{fmtMb(p.rssBytes)}</td>
+                      <td className="py-3 px-4 sm:px-6 text-right font-mono">{p.memPct.toFixed(1)}%</td>
+                      <td className="py-3 px-4 sm:px-6 text-right font-mono">{p.cpuPct.toFixed(1)}%</td>
                     </tr>
                   ))}
                 </tbody>
