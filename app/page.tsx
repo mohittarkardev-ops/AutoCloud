@@ -22,12 +22,16 @@ async function getDashboardStats() {
     const client = await clientPromise;
     const db = client.db("automation_db");
     const now = new Date().getTime();
-    const allDevices = await db.collection("devices").find({}).toArray();
+    const allDevices = await db
+      .collection("devices")
+      .find({})
+      .sort({ lastSeen: -1 })
+      .toArray();
     
     const onlineNodes = allDevices.filter(d => (now - new Date(d.lastSeen).getTime()) < 90000).length;
     const approvedNodes = allDevices.filter(d => d.status === "approved").length;
     const runningTasks = allDevices.filter(d => d.assignedWorkflow !== null).length;
-    const recentActivity = await db.collection("devices").find({}).sort({ lastSeen: -1 }).limit(6).toArray();
+    const recentActivity = allDevices.slice(0, 6);
 
     return { onlineNodes, approvedNodes, runningTasks, recentActivity, isDbConnected: true };
   } catch (error) {

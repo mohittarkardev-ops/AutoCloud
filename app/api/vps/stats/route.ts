@@ -6,10 +6,12 @@ import { NextResponse } from 'next/server'
 import clientPromise from '@/lib/mongodb'
 import { purgeUsedOtpEmails } from '@/lib/mail/liveFeed'
 import { listMailboxes, requireEmailSession } from '@/lib/mail/permissions'
-import { isStalwartConfigured, purgeOlderThanMinutes, queryEmails } from '@/lib/mail/stalwart'
+import { getMailboxFolderCounts, isStalwartConfigured, purgeOlderThanMinutes } from '@/lib/mail/stalwart'
 
 const execFileAsync = promisify(execFile)
 export const dynamic = 'force-dynamic'
+
+let cachedStats: { data: Record<string, unknown>; at: number } | null = null
 
 function readLinuxMemInfo() {
   try {
@@ -145,6 +147,10 @@ export async function GET() {
   const authErr = await requireEmailSession({ adminOnly: true })
   if (authErr) return authErr
 
+  if (cachedStats && Date.now() - cachedStats.at < 5000) {
+    return NextResponse.json(cachedStats.data)
+  }
+
   try {
     const mem = readLinuxMemInfo()
     const disk = readDiskStats()
@@ -168,11 +174,11 @@ export async function GET() {
           const mbs = (await listMailboxes()).filter((m) => m.active)
           const primary = mbs[0]
           if (!primary) return { inbox: 0, trash: 0, junk: 0 }
-          const res = await queryEmails(primary, { limit: 1, includeCounts: true })
+          const counts = await getMailboxFolderCounts(primary)
           return {
-            inbox: res.counts.inbox.total,
-            trash: res.counts.trash.total,
-            junk: res.counts.junk.total,
+            inbox: counts.inbox.total,
+            trash: counts.trash.total,
+            junk: counts.junk.total,
           }
         } catch {
           return { inbox: -1, trash: 0, junk: 0 }
@@ -180,7 +186,7 @@ export async function GET() {
       })(),
     ])
 
-    return NextResponse.json({
+    const payload = {
       success: true,
       serverTime: new Date().toISOString(),
       hostname: os.hostname(),
@@ -197,7 +203,9 @@ export async function GET() {
       cronActive,
       mongo: mongoStats,
       mail: mailCounts,
-    })
+    }
+    cachedStats = { data: payload, at: Date.now() }
+    return NextResponse.json(payload)
   } catch (e) {
     console.error('GET /api/vps/stats error:', e)
     return NextResponse.json({ success: false, message: 'Failed to collect VPS metrics' }, { status: 500 })

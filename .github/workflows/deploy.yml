@@ -49,10 +49,10 @@ jobs:
             git pull --ff-only origin main
 
             echo "Installing dependencies..."
-            npm ci
+            nice -n 15 ionice -c2 -n7 npm ci
 
-            echo "Building production application..."
-            npm run build
+            echo "Building production application (low CPU/IO priority so live traffic stays fast)..."
+            NODE_OPTIONS="--max-old-space-size=896" nice -n 15 ionice -c2 -n7 npm run build
 
             echo "Restarting AutoCloud..."
             pm2 restart autocloud --update-env

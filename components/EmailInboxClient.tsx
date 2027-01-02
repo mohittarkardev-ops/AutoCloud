@@ -206,52 +206,13 @@ export default function EmailInboxClient({ isAdmin = true }: { isAdmin?: boolean
   }, [fetchEmails, hasActiveFilters])
 
   useEffect(() => {
-    let es: EventSource | null = null
-    let lastSseFetchAt = 0
-    let sseTimer: ReturnType<typeof setTimeout> | null = null
-
-    const scheduleSseRefresh = () => {
-      if (typeof document !== 'undefined' && document.hidden) return
-      const elapsed = Date.now() - lastSseFetchAt
-      if (elapsed >= 4000) {
-        lastSseFetchAt = Date.now()
-        fetchRef.current({ background: true })
-      } else if (!sseTimer) {
-        sseTimer = setTimeout(() => {
-          sseTimer = null
-          lastSseFetchAt = Date.now()
-          fetchRef.current({ background: true })
-        }, 4000 - elapsed)
-      }
-    }
-
-    try {
-      es = new EventSource('/api/email/events')
-      es.onopen = () => setLiveConnected(true)
-      es.addEventListener('state', scheduleSseRefresh)
-      es.addEventListener('status', (ev) => {
-        try {
-          const parsed = JSON.parse((ev as MessageEvent).data)
-          setLiveConnected(Boolean(parsed.connected))
-        } catch {
-          setLiveConnected(false)
-        }
-      })
-      es.onerror = () => setLiveConnected(false)
-    } catch {
-      setLiveConnected(false)
-    }
-
+    setLiveConnected(true)
     const poll = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return
       fetchRef.current({ background: true })
-    }, 20000)
+    }, 15000)
 
-    return () => {
-      es?.close()
-      if (sseTimer) clearTimeout(sseTimer)
-      clearInterval(poll)
-    }
+    return () => clearInterval(poll)
   }, [])
 
   const openEmail = async (item: EmailSummary) => {

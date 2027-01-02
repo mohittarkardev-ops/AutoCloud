@@ -355,6 +355,24 @@ export async function queryEmails(
   }
 }
 
+export async function getMailboxFolderCounts(mailbox: MailboxConfig): Promise<FolderCounts> {
+  const { methodResponses } = await callJmap(mailbox, [
+    ['Mailbox/get', { properties: ['id', 'name', 'role', 'totalEmails', 'unreadEmails'] }, 'mb'],
+  ])
+  const mbList = (methodResponses.find((r) => r[2] === 'mb')?.[1]?.list as JmapMailbox[] | undefined) || []
+  const byRole = (role: 'inbox' | 'archive' | 'junk' | 'trash'): { total: number; unread: number } => {
+    const b = findMailboxByRole(mbList, role)
+    return { total: b?.totalEmails ?? 0, unread: b?.unreadEmails ?? 0 }
+  }
+  return {
+    inbox: byRole('inbox'),
+    starred: { total: 0, unread: 0 },
+    archive: byRole('archive'),
+    junk: byRole('junk'),
+    trash: byRole('trash'),
+  }
+}
+
 export async function getEmailsBatch(
   mailbox: MailboxConfig,
   ids: string[]
